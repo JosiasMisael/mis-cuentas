@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -90,8 +92,9 @@ func elegirTarjeta(texto string, tarjetas []Cuenta) (Cuenta, bool) {
 	return mejor, mejorN > 0 && !empate
 }
 
-// Palabras clave -> categoría de gasto. Las que llevan espacios solo coinciden como palabra completa.
-var reglas = []struct {
+// palabrasIniciales se cargan en la base de datos la primera vez; después se editan desde Configuración.
+// Las que llevan espacios alrededor solo coinciden como palabra completa.
+var palabrasIniciales = []struct {
 	Categoria string
 	Claves    []string
 }{
@@ -104,45 +107,91 @@ var reglas = []struct {
 	{"Vivienda", []string{" epa ", "cemaco", "ferreteria", "alquiler", "novex"}},
 }
 
-// categoriaSugerida devuelve el nombre de la categoría de gasto para un comercio ("" si no hay pista).
-func categoriaSugerida(comercio, tarjeta string) string {
-	texto := " " + normalizar(comercio) + " "
-	for _, r := range reglas {
-		for _, k := range r.Claves {
-			if strings.Contains(texto, k) {
-				return r.Categoria
-			}
-		}
-	}
-	if strings.Contains(normalizar(tarjeta), "gasolina") {
-		return "Transporte"
-	}
-	return ""
-}
-
 // ResultadoApplePay describe lo que se registró, para responderle al Atajo.
 type ResultadoApplePay struct {
 	ID        int64   `json:"id"`
 	Tarjeta   string  `json:"tarjeta"`
 	Categoria string  `json:"categoria"`
 	Comercio  string  `json:"comercio"`
+	Lugar     string  `json:"lugar"`
 	Monto     float64 `json:"monto"`
 }
 
-// RegistrarCompra guarda una compra recibida desde Apple Pay como gasto de la tarjeta indicada.
-func (s *Store) RegistrarCompra(comercio string, monto float64, tarjetaTxt, fecha string) (ResultadoApplePay, error) {
-	comercio = strings.TrimSpace(comercio)
-	if comercio == "" {
-		comercio = "Compra con tarjeta"
+// contienePalabras indica si frase aparece en texto como palabras completas (ambos normalizados).
+func contienePalabras(texto, frase string) bool {
+	return frase != "" && strings.Contains(" "+texto+" ", " "+frase+" ")
+}
+
+// reconocer deduce comercio, lugar y categoría de gasto a partir del texto que envía Wallet:
+// 1) una corrección guardada para ese mismo texto, 2) un comercio o lugar ya conocido que
+// aparezca dentro del texto, 3) palabras clave. Devuelve categoría 0 si no hay pista.
+func (s *Store) reconocer(original string) (comercio, lugar string, catID int64, err error) {
+	patron := normalizar(original)
+	err = s.db.QueryRow("SELECT comercio, lugar, categoria_id FROM reglas_comercio WHERE usuario_id = ? AND patron = ?", s.uid, patron).Scan(&comercio, &lugar, &catID)
+	if err == nil {
+		return comercio, lugar, catID, nil
 	}
-	rows, err := s.db.Query("SELECT id, nombre, tipo, ultimos4 FROM cuentas WHERE tipo = 'tarjeta'")
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", 0, err
+	}
+	comercio = original
+	sug, err := s.Sugerencias()
+	if err != nil {
+		return "", "", 0, err
+	}
+	mejor := 0
+	for _, c := range sug.Comercios {
+		n := normalizar(c.Nombre)
+		if len(n) >= 3 && len(n) > mejor && contienePalabras(patron, n) {
+			comercio, catID, mejor = c.Nombre, c.CategoriaID, len(n)
+		}
+	}
+	mejor = 0
+	for _, l := range sug.Lugares {
+		n := normalizar(l)
+		if len(n) >= 3 && len(n) > mejor && contienePalabras(patron, n) {
+			lugar, mejor = l, len(n)
+		}
+	}
+	return comercio, lugar, catID, nil
+}
+
+// RegistrarCompra guarda una compra recibida desde Apple Pay como gasto de la tarjeta indicada.
+func (s *Store) RegistrarCompra(textoComercio string, monto float64, tarjetaTxt, fecha string) (ResultadoApplePay, error) {
+	r, _, err := s.RegistrarCompraDe("apple-pay", Compra{Texto: textoComercio, Monto: monto, Tarjeta: tarjetaTxt, Fecha: fecha})
+	return r, err
+}
+
+// RegistrarCompraDe guarda una compra que llegó por el conector indicado. Si la compra trae Ref
+// y ya se registró con ese mismo origen y Ref, no se duplica: devuelve la existente y duplicada=true.
+func (s *Store) RegistrarCompraDe(origen string, c Compra) (res ResultadoApplePay, duplicada bool, err error) {
+	if c.Ref != "" {
+		var id int64
+		err := s.db.QueryRow("SELECT id FROM movimientos WHERE usuario_id = ? AND origen = ? AND origen_ref = ?", s.uid, origen, c.Ref).Scan(&id)
+		if err == nil {
+			return ResultadoApplePay{ID: id}, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return ResultadoApplePay{}, false, err
+		}
+	}
+	res, err = s.registrar(origen, c)
+	return res, false, err
+}
+
+func (s *Store) registrar(origen string, c Compra) (ResultadoApplePay, error) {
+	original, monto, tarjetaTxt, fecha := strings.TrimSpace(c.Texto), c.Monto, c.Tarjeta, c.Fecha
+	if monto <= 0 {
+		return ResultadoApplePay{}, invalido("el monto debe ser mayor que cero")
+	}
+	rows, err := s.db.Query("SELECT id, nombre, tipo, ultimos4, COALESCE(categoria_defecto_id, 0) FROM cuentas WHERE usuario_id = ? AND tipo = 'tarjeta' AND archivada = 0", s.uid)
 	if err != nil {
 		return ResultadoApplePay{}, err
 	}
 	var tarjetas []Cuenta
 	for rows.Next() {
 		var c Cuenta
-		if err := rows.Scan(&c.ID, &c.Nombre, &c.Tipo, &c.Ultimos4); err != nil {
+		if err := rows.Scan(&c.ID, &c.Nombre, &c.Tipo, &c.Ultimos4, &c.CategoriaDefectoID); err != nil {
 			rows.Close()
 			return ResultadoApplePay{}, err
 		}
@@ -152,21 +201,45 @@ func (s *Store) RegistrarCompra(comercio string, monto float64, tarjetaTxt, fech
 
 	t, ok := elegirTarjeta(tarjetaTxt, tarjetas)
 	if !ok {
-		if _, err := s.db.Exec("INSERT OR IGNORE INTO cuentas(nombre, tipo) VALUES(?, 'tarjeta')", tarjetaSinAsignar); err != nil {
+		if _, err := s.db.Exec("INSERT OR IGNORE INTO cuentas(usuario_id, nombre, tipo) VALUES(?, ?, 'tarjeta')", s.uid, tarjetaSinAsignar); err != nil {
 			return ResultadoApplePay{}, err
 		}
-		if err := s.db.QueryRow("SELECT id, nombre FROM cuentas WHERE nombre = ?", tarjetaSinAsignar).Scan(&t.ID, &t.Nombre); err != nil {
+		if err := s.db.QueryRow("SELECT id, nombre FROM cuentas WHERE usuario_id = ? AND nombre = ?", s.uid, tarjetaSinAsignar).Scan(&t.ID, &t.Nombre); err != nil {
 			return ResultadoApplePay{}, err
 		}
 	}
 
-	nombreCat := categoriaSugerida(comercio, t.Nombre)
-	if nombreCat == "" {
-		nombreCat = "Otros gastos"
-	}
+	comercio, lugar := "Compra con tarjeta", ""
 	var catID int64
-	if err := s.db.QueryRow("SELECT id FROM categorias WHERE nombre = ? AND tipo = 'gasto'", nombreCat).Scan(&catID); err != nil {
-		return ResultadoApplePay{}, fmt.Errorf("categoría %q: %w", nombreCat, err)
+	if original != "" {
+		if comercio, lugar, catID, err = s.reconocer(original); err != nil {
+			return ResultadoApplePay{}, err
+		}
+	}
+	var nombreCat string
+	if catID != 0 {
+		if err := s.db.QueryRow("SELECT nombre FROM categorias WHERE id = ? AND tipo = 'gasto' AND usuario_id = ?", catID, s.uid).Scan(&nombreCat); err != nil {
+			catID = 0 // la categoría guardada ya no sirve: se vuelve a deducir
+		}
+	}
+	if catID == 0 && original != "" { // palabras clave configuradas
+		palabras, err := s.Palabras()
+		if err != nil {
+			return ResultadoApplePay{}, err
+		}
+		if pc, ok := buscarPalabra(original, palabras); ok {
+			catID, nombreCat = pc.CategoriaID, pc.Categoria
+		}
+	}
+	if catID == 0 && t.CategoriaDefectoID != 0 { // categoría por defecto de la tarjeta
+		if err := s.db.QueryRow("SELECT nombre FROM categorias WHERE id = ? AND tipo = 'gasto' AND usuario_id = ?", t.CategoriaDefectoID, s.uid).Scan(&nombreCat); err == nil {
+			catID = t.CategoriaDefectoID
+		}
+	}
+	if catID == 0 {
+		if catID, nombreCat, err = s.categoriaDeReserva(); err != nil {
+			return ResultadoApplePay{}, fmt.Errorf("no hay categorías de gasto: %w", err)
+		}
 	}
 	if fecha == "" {
 		fecha = time.Now().Format("2006-01-02")
@@ -174,12 +247,17 @@ func (s *Store) RegistrarCompra(comercio string, monto float64, tarjetaTxt, fech
 	if _, err := time.Parse("2006-01-02", fecha); err != nil {
 		return ResultadoApplePay{}, invalido("la fecha debe tener formato AAAA-MM-DD")
 	}
+	descripcion := original
+	if descripcion == "" {
+		descripcion = comercio
+	}
 	res, err := s.db.Exec(
-		"INSERT INTO movimientos(tipo,monto,descripcion,fecha,cuenta_id,categoria_id,origen) VALUES('gasto',?,?,?,?,?,'apple-pay')",
-		aCentavos(monto), comercio, fecha, t.ID, catID)
+		`INSERT INTO movimientos(usuario_id,tipo,monto,descripcion,fecha,cuenta_id,categoria_id,origen,origen_ref,comercio,lugar,medio,texto_original)
+		 VALUES(?,'gasto',?,?,?,?,?,?,?,?,?,'tarjeta',?)`,
+		s.uid, aCentavos(monto), descripcion, fecha, t.ID, catID, origen, c.Ref, comercio, lugar, original)
 	if err != nil {
 		return ResultadoApplePay{}, err
 	}
 	id, _ := res.LastInsertId()
-	return ResultadoApplePay{ID: id, Tarjeta: t.Nombre, Categoria: nombreCat, Comercio: comercio, Monto: monto}, nil
+	return ResultadoApplePay{ID: id, Tarjeta: t.Nombre, Categoria: nombreCat, Comercio: comercio, Lugar: lugar, Monto: monto}, nil
 }

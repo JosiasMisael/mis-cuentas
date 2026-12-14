@@ -70,20 +70,26 @@ func TestElegirTarjeta(t *testing.T) {
 	}
 }
 
-func TestCategoriaSugerida(t *testing.T) {
-	casos := []struct{ comercio, tarjeta, esperado string }{
-		{"SHELL Roosevelt", "BAC", "Transporte"},
-		{"Uber *Trip", "BAC", "Transporte"},
-		{"Walmart Express", "BI", "Alimentación"},
-		{"Farmacia Galeno", "BI", "Salud"},
-		{"NETFLIX.COM", "BI", "Ocio"},
-		{"Claro Guatemala", "BI", "Servicios"},
-		{"Comercio desconocido", "Ficohsa Gasolina", "Transporte"},
-		{"Comercio desconocido", "BAC", ""},
+func TestPalabrasClave(t *testing.T) {
+	s := nuevaBD(t)
+	palabras, err := s.Palabras()
+	if err != nil || len(palabras) < 40 {
+		t.Fatalf("palabras iniciales: %d %v", len(palabras), err)
+	}
+	casos := []struct{ comercio, esperado string }{
+		{"SHELL Roosevelt", "Transporte"},
+		{"Uber *Trip", "Transporte"},
+		{"Walmart Express", "Alimentación"},
+		{"Farmacia Galeno", "Salud"},
+		{"NETFLIX.COM", "Ocio"},
+		{"Claro Guatemala", "Servicios"},
+		{"Desayuno aclarado", ""}, // "uno" y "claro" solo valen como palabra completa
+		{"Comercio desconocido", ""},
 	}
 	for _, c := range casos {
-		if g := categoriaSugerida(c.comercio, c.tarjeta); g != c.esperado {
-			t.Errorf("categoriaSugerida(%q,%q) = %q; se esperaba %q", c.comercio, c.tarjeta, g, c.esperado)
+		p, _ := buscarPalabra(c.comercio, palabras)
+		if p.Categoria != c.esperado {
+			t.Errorf("buscarPalabra(%q) = %q; se esperaba %q", c.comercio, p.Categoria, c.esperado)
 		}
 	}
 }

@@ -46,7 +46,7 @@ func TestSaldosYResumen(t *testing.T) {
 	if len(r.PorCategoria) != 1 || r.PorCategoria[0].Total != 250.5 {
 		t.Fatalf("categorías incorrectas: %+v", r.PorCategoria)
 	}
-	cs, _ := s.Cuentas("2026-12")
+	cs, _ := s.Cuentas("2026-12", false)
 	if cs[0].Saldo != -250.5 || cs[1].Saldo != 1000 {
 		t.Fatalf("saldos por cuenta incorrectos: %+v", cs)
 	}
@@ -90,7 +90,11 @@ func TestEliminarYCuentaDuplicada(t *testing.T) {
 }
 
 func TestAPI(t *testing.T) {
-	srv := httptest.NewServer(nuevoServidor(nuevaBD(t), "secreto"))
+	bd := nuevaBD(t)
+	if err := bd.GuardarAjuste("api_token", "secreto"); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(nuevoServidor(bd))
 	defer srv.Close()
 
 	post := func(cuerpo string) *http.Response {
@@ -156,6 +160,16 @@ func TestAPI(t *testing.T) {
 	if r := ap("secreto", `{"comercio":"x","monto":"gratis"}`); r.StatusCode != http.StatusBadRequest {
 		t.Fatalf("monto inválido: %d", r.StatusCode)
 	}
+	req, _ = http.NewRequest(http.MethodPut, srv.URL+"/api/movimientos/1", bytes.NewBufferString(`{"comercio":"Café Barista","lugar":"Fontabella"}`))
+	if r, _ = http.DefaultClient.Do(req); r.StatusCode != http.StatusOK {
+		t.Fatalf("editar: %d", r.StatusCode)
+	}
+	r, _ = http.Get(srv.URL + "/api/sugerencias")
+	var sug Sugerencias
+	json.NewDecoder(r.Body).Decode(&sug)
+	if len(sug.Lugares) != 1 || sug.Lugares[0] != "Fontabella" {
+		t.Fatalf("sugerencias: %+v", sug)
+	}
 	if r, _ = http.Get(srv.URL + "/"); r.StatusCode != 200 {
 		t.Fatalf("index: %d", r.StatusCode)
 	}
@@ -163,7 +177,7 @@ func TestAPI(t *testing.T) {
 
 func TestTarjetasYCambioDeCategoria(t *testing.T) {
 	s := nuevaBD(t)
-	cs, _ := s.Cuentas("2026-12")
+	cs, _ := s.Cuentas("2026-12", false)
 	tarjetas := 0
 	for _, c := range cs {
 		if c.Tipo == "tarjeta" {
@@ -196,5 +210,95 @@ func TestTarjetasYCambioDeCategoria(t *testing.T) {
 	}
 	if err := s.CambiarCategoria(9999, ocio); err != ErrNoExiste {
 		t.Fatalf("se esperaba ErrNoExiste, se obtuvo %v", err)
+	}
+}
+
+func idCategoria(t *testing.T, s *Store, nombre string) int64 {
+	t.Helper()
+	cats, _ := s.Categorias()
+	for _, c := range cats {
+		if c.Nombre == nombre {
+			return c.ID
+		}
+	}
+	t.Fatalf("no existe la categoría %q", nombre)
+	return 0
+}
+
+func TestMedioDePago(t *testing.T) {
+	s := nuevaBD(t)
+	cs, _ := s.Cuentas("2026-12", false)
+	var bac int64
+	for _, c := range cs {
+		if c.Nombre == "BAC" {
+			bac = c.ID
+		}
+	}
+	alta := func(cuenta int64, medio string) (int64, error) {
+		return s.AgregarMovimiento(NuevoMovimiento{Tipo: "gasto", Monto: 10, Comercio: "Tienda", Lugar: " Oakland Mall ", Fecha: "2026-12-02", CuentaID: cuenta, CategoriaID: 1, Medio: medio})
+	}
+	if _, err := alta(1, ""); err != nil { // Efectivo
+		t.Fatal(err)
+	}
+	if _, err := alta(2, "transferencia"); err != nil { // Banco
+		t.Fatal(err)
+	}
+	if _, err := alta(2, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alta(bac, "efectivo"); err != nil { // una tarjeta siempre es "tarjeta"
+		t.Fatal(err)
+	}
+	if _, err := alta(1, "bitcoin"); err == nil {
+		t.Fatal("se esperaba error por medio inválido")
+	}
+	movs, _ := s.Movimientos("2026-12", 0)
+	esperado := []string{"tarjeta", "debito", "transferencia", "efectivo"} // del más reciente al más antiguo
+	if len(movs) != 4 {
+		t.Fatalf("movimientos: %d", len(movs))
+	}
+	for i, m := range movs {
+		if m.Medio != esperado[i] || m.Comercio != "Tienda" || m.Lugar != "Oakland Mall" || m.Descripcion != "Tienda" {
+			t.Errorf("mov %d: %+v", i, m)
+		}
+	}
+}
+
+func TestCorreccionesSeRecuerdan(t *testing.T) {
+	s := nuevaBD(t)
+	ocio := idCategoria(t, s, "Ocio")
+	r1, err := s.RegistrarCompra("SHELL ZONA 10", 100, "BAC", "2026-12-01")
+	if err != nil || r1.Comercio != "SHELL ZONA 10" || r1.Categoria != "Transporte" {
+		t.Fatalf("primera compra: %+v %v", r1, err)
+	}
+	com, lug := "Shell", "Zona 10"
+	if err := s.EditarMovimiento(r1.ID, Edicion{CategoriaID: &ocio, Comercio: &com, Lugar: &lug}); err != nil {
+		t.Fatal(err)
+	}
+	// mismo texto: aplica la corrección completa
+	r2, err := s.RegistrarCompra("Shell Zona 10", 50, "BAC", "2026-12-02")
+	if err != nil || r2.Comercio != "Shell" || r2.Lugar != "Zona 10" || r2.Categoria != "Ocio" {
+		t.Fatalf("regla no aplicada: %+v %v", r2, err)
+	}
+	// otro texto que contiene un comercio conocido: usa su nombre y su categoría, sin lugar
+	r3, err := s.RegistrarCompra("SHELL ROOSEVELT", 50, "BAC", "2026-12-03")
+	if err != nil || r3.Comercio != "Shell" || r3.Lugar != "" || r3.Categoria != "Ocio" {
+		t.Fatalf("comercio conocido: %+v %v", r3, err)
+	}
+	// un lugar ya usado se reconoce dentro del texto
+	if _, err := s.AgregarMovimiento(NuevoMovimiento{Tipo: "gasto", Monto: 5, Comercio: "Helados", Lugar: "Pradera Concepción", Fecha: "2026-12-03", CuentaID: 1, CategoriaID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	r4, err := s.RegistrarCompra("ZARA PRADERA CONCEPCION", 300, "BI", "2026-12-04")
+	if err != nil || r4.Lugar != "Pradera Concepción" || r4.Comercio != "ZARA PRADERA CONCEPCION" || r4.Categoria != "Otros gastos" {
+		t.Fatalf("lugar conocido: %+v %v", r4, err)
+	}
+	vacio := " "
+	if err := s.EditarMovimiento(r4.ID, Edicion{Comercio: &vacio}); err == nil {
+		t.Fatal("se esperaba error por comercio vacío")
+	}
+	sug, err := s.Sugerencias()
+	if err != nil || len(sug.Lugares) != 2 || len(sug.Comercios) != 3 {
+		t.Fatalf("sugerencias: %+v %v", sug, err)
 	}
 }

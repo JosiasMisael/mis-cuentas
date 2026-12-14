@@ -22,28 +22,114 @@ var web embed.FS
 
 func mesActual() string { return time.Now().Format("2006-01") }
 
-func nuevoServidor(s *Store, token string) http.Handler {
+func nuevoServidor(s *Store) http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /api/cuentas", func(w http.ResponseWriter, r *http.Request) {
-		v, err := s.Cuentas(paramMes(r))
+	idRuta := func(r *http.Request) int64 {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		return id
+	}
+	hecho := map[string]bool{"ok": true}
+
+	// --- Configuración general ---
+	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Config()
 		responder(w, http.StatusOK, v, err)
 	})
-	mux.HandleFunc("POST /api/cuentas", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PUT /api/config", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Nombre       string  `json:"nombre"`
-			SaldoInicial float64 `json:"saldo_inicial"`
+			Moneda      *string `json:"moneda"`
+			Configurado *bool   `json:"configurado"`
 		}
 		if !leerJSON(w, r, &in) {
 			return
 		}
-		v, err := s.CrearCuenta(in.Nombre, in.SaldoInicial)
+		var err error
+		if in.Moneda != nil {
+			err = s.GuardarMoneda(*in.Moneda)
+		}
+		if err == nil && in.Configurado != nil && *in.Configurado {
+			err = s.GuardarAjuste("configurado", "1")
+		}
+		responder(w, http.StatusOK, hecho, err)
+	})
+	mux.HandleFunc("POST /api/config/token", func(w http.ResponseWriter, r *http.Request) {
+		t, err := s.RegenerarToken()
+		responder(w, http.StatusOK, map[string]string{"token": t}, err)
+	})
+
+	// --- Cuentas y tarjetas ---
+	mux.HandleFunc("GET /api/cuentas", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Cuentas(paramMes(r), r.URL.Query().Get("todas") == "1")
+		responder(w, http.StatusOK, v, err)
+	})
+	mux.HandleFunc("POST /api/cuentas", func(w http.ResponseWriter, r *http.Request) {
+		var in NuevaCuenta
+		if !leerJSON(w, r, &in) {
+			return
+		}
+		v, err := s.CrearCuentaNueva(in)
 		responder(w, http.StatusCreated, v, err)
 	})
+	mux.HandleFunc("PUT /api/cuentas/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var in EdicionCuenta
+		if !leerJSON(w, r, &in) {
+			return
+		}
+		responder(w, http.StatusOK, hecho, s.EditarCuenta(idRuta(r), in))
+	})
+	mux.HandleFunc("DELETE /api/cuentas/{id}", func(w http.ResponseWriter, r *http.Request) {
+		responder(w, http.StatusOK, hecho, s.EliminarCuenta(idRuta(r)))
+	})
+
+	// --- Categorías ---
 	mux.HandleFunc("GET /api/categorias", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.Categorias()
 		responder(w, http.StatusOK, v, err)
 	})
+	mux.HandleFunc("POST /api/categorias", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Nombre string `json:"nombre"`
+			Tipo   string `json:"tipo"`
+		}
+		if !leerJSON(w, r, &in) {
+			return
+		}
+		v, err := s.CrearCategoria(in.Nombre, in.Tipo)
+		responder(w, http.StatusCreated, v, err)
+	})
+	mux.HandleFunc("PUT /api/categorias/{id}", func(w http.ResponseWriter, r *http.Request) {
+		var in EdicionCategoria
+		if !leerJSON(w, r, &in) {
+			return
+		}
+		responder(w, http.StatusOK, hecho, s.EditarCategoria(idRuta(r), in))
+	})
+	mux.HandleFunc("DELETE /api/categorias/{id}", func(w http.ResponseWriter, r *http.Request) {
+		responder(w, http.StatusOK, hecho, s.EliminarCategoria(idRuta(r)))
+	})
+
+	// --- Palabras clave: comercio -> categoría ---
+	mux.HandleFunc("GET /api/palabras", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Palabras()
+		responder(w, http.StatusOK, v, err)
+	})
+	mux.HandleFunc("POST /api/palabras", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Palabra     string `json:"palabra"`
+			CategoriaID int64  `json:"categoria_id"`
+		}
+		if !leerJSON(w, r, &in) {
+			return
+		}
+		v, err := s.CrearPalabra(in.Palabra, in.CategoriaID)
+		responder(w, http.StatusCreated, v, err)
+	})
+	mux.HandleFunc("DELETE /api/palabras/{id}", func(w http.ResponseWriter, r *http.Request) {
+		responder(w, http.StatusOK, hecho, s.EliminarPalabra(idRuta(r)))
+	})
+
+	// --- Movimientos ---
 	mux.HandleFunc("GET /api/movimientos", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.Movimientos(paramMes(r), paramCuenta(r))
 		responder(w, http.StatusOK, v, err)
@@ -61,21 +147,25 @@ func nuevoServidor(s *Store, token string) http.Handler {
 		err := s.EliminarMovimiento(id)
 		responder(w, http.StatusOK, map[string]bool{"ok": true}, err)
 	})
-	mux.HandleFunc("PUT /api/movimientos/{id}/categoria", func(w http.ResponseWriter, r *http.Request) {
+	// Corrige categoría, comercio o lugar; solo cambia los campos enviados.
+	mux.HandleFunc("PUT /api/movimientos/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		var in struct {
-			CategoriaID int64 `json:"categoria_id"`
-		}
+		var in Edicion
 		if !leerJSON(w, r, &in) {
 			return
 		}
-		err := s.CambiarCategoria(id, in.CategoriaID)
+		err := s.EditarMovimiento(id, in)
 		responder(w, http.StatusOK, map[string]bool{"ok": true}, err)
+	})
+	mux.HandleFunc("GET /api/sugerencias", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Sugerencias()
+		responder(w, http.StatusOK, v, err)
 	})
 	// Lo llama el Atajo de iPhone cada vez que pagas con Apple Pay. Requiere la cabecera X-Token.
 	mux.HandleFunc("POST /api/apple-pay", func(w http.ResponseWriter, r *http.Request) {
-		if token == "" {
-			http.Error(w, `{"error":"API_TOKEN no está configurado en el servidor"}`, http.StatusServiceUnavailable)
+		token, err := s.Ajuste("api_token")
+		if err != nil || token == "" {
+			http.Error(w, `{"error":"la clave del Atajo no está configurada"}`, http.StatusServiceUnavailable)
 			return
 		}
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Token")), []byte(token)) != 1 {
@@ -113,9 +203,9 @@ func nuevoServidor(s *Store, token string) http.Handler {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="movimientos-%s.csv"`, mes))
 		cw := csv.NewWriter(w)
-		cw.Write([]string{"fecha", "tipo", "categoria", "cuenta", "descripcion", "monto"})
+		cw.Write([]string{"fecha", "tipo", "categoria", "comercio", "lugar", "cuenta", "medio", "origen", "descripcion", "monto"})
 		for _, m := range movs {
-			cw.Write([]string{m.Fecha, m.Tipo, m.Categoria, m.Cuenta, m.Descripcion, strconv.FormatFloat(m.Monto, 'f', 2, 64)})
+			cw.Write([]string{m.Fecha, m.Tipo, m.Categoria, m.Comercio, m.Lugar, m.Cuenta, m.Medio, m.Origen, m.Descripcion, strconv.FormatFloat(m.Monto, 'f', 2, 64)})
 		}
 		cw.Flush()
 	})
@@ -189,22 +279,21 @@ func main() {
 	if puerto == "" {
 		puerto = "8080"
 	}
-	if os.Getenv("API_TOKEN") == "" {
-		log.Println("AVISO: API_TOKEN vacío; el endpoint /api/apple-pay está desactivado")
+	if err := s.PrepararToken(os.Getenv("API_TOKEN")); err != nil {
+		log.Fatal(err)
 	}
 	log.Println("Escuchando en http://localhost:" + puerto + " (base de datos: " + ruta + ")")
-	log.Fatal(http.ListenAndServe(":"+puerto, nuevoServidor(s, os.Getenv("API_TOKEN"))))
+	log.Fatal(http.ListenAndServe(":"+puerto, nuevoServidor(s)))
 }
 
-// cargarTarjetas lee las tarjetas de un archivo JSON (por defecto config/tarjetas.json).
-// El archivo no se sube a git: cada persona tiene el suyo (ver config/tarjetas.example.json).
+// cargarTarjetas lee un archivo JSON opcional con tarjetas para importarlas la primera vez
+// (por defecto config/tarjetas.json). Después las tarjetas se administran desde Configuración.
 func cargarTarjetas(ruta string) ([]TarjetaConfig, error) {
 	if ruta == "" {
 		ruta = "config/tarjetas.json"
 	}
 	b, err := os.ReadFile(ruta)
 	if errors.Is(err, os.ErrNotExist) {
-		log.Println("No hay archivo de tarjetas en " + ruta + "; se usarán solo las cuentas por defecto")
 		return nil, nil
 	}
 	if err != nil {
