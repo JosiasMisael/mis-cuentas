@@ -12,35 +12,67 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GOLANGCI_LINT: golangci/golangci-lint:v2.12.0
+  GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.1.4
+  HADOLINT: hadolint/hadolint:v2.12.0
+  TRIVY: aquasec/trivy:0.58.0
+  COBERTURA_MINIMA: "75"
+
 jobs:
-  pruebas:
-    name: Formato, análisis y pruebas
+  calidad:
+    name: Código (formato, análisis, seguridad y pruebas)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
       - name: Formato (gofmt)
         run: |
           sin_formato=$(gofmt -l .)
           if [ -n "$sin_formato" ]; then
             echo "Archivos sin formato:"; echo "$sin_formato"; exit 1
           fi
-      - name: Dependencias al día (go mod tidy)
+
+      - name: Dependencias al día y sin alterar
         run: |
           go mod tidy
           git diff --exit-code go.mod go.sum
-      - name: Análisis estático (go vet)
-        run: go vet ./...
-      - name: Pruebas
-        run: go test ./...
+          go mod verify
+
+      - name: Análisis estático (golangci-lint)
+        run: docker run --rm -v "$PWD":/src -w /src "$GOLANGCI_LINT" golangci-lint run ./...
+
+      - name: Vulnerabilidades conocidas (govulncheck)
+        run: go run "$GOVULNCHECK" ./...
+
+      - name: Pruebas con detector de carreras y cobertura
+        run: go test -race -count=1 -coverprofile=cobertura.out ./...
+
+      - name: Cobertura mínima
+        run: |
+          total=$(go tool cover -func=cobertura.out | awk '/^total:/ {gsub("%","",$3); print $3}')
+          echo "Cobertura: ${total}% (mínimo ${COBERTURA_MINIMA}%)"
+          awk -v t="$total" -v m="$COBERTURA_MINIMA" 'BEGIN { exit (t+0 >= m+0) ? 0 : 1 }'
 
   imagen:
-    name: Imagen de Docker
+    name: Imagen de Docker (Dockerfile y vulnerabilidades)
     runs-on: ubuntu-latest
-    needs: pruebas
+    needs: calidad
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Revisar el Dockerfile (hadolint)
+        run: docker run --rm -i "$HADOLINT" < Dockerfile
+
       - name: Construir (sin publicar)
         run: docker build -t cuentas:ci .
+
+      - name: Vulnerabilidades de la imagen (trivy)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY" image \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 cuentas:ci

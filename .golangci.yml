@@ -1,0 +1,25 @@
+version: "2"
+run:
+  timeout: 5m
+linters:
+  default: none
+  enable:
+    - errcheck      # errores ignorados
+    - govet         # análisis estático oficial
+    - staticcheck   # bugs y usos obsoletos
+    - unused        # código muerto
+    - ineffassign   # asignaciones sin efecto
+    - gosec         # problemas de seguridad
+    - bodyclose     # respuestas HTTP sin cerrar
+    - errorlint     # comparación correcta de errores (errors.Is/As)
+    - gocritic      # errores comunes y estilo
+    - unconvert     # conversiones innecesarias
+  exclusions:
+    presets:
+      - std-error-handling   # Close() y similares en defer
+    rules:
+      - path: _test\.go
+        linters: [gosec, errcheck]
+formatters:
+  enable:
+    - gofmt
