@@ -6,11 +6,11 @@ services:
     ports:
       - "8005:8080"
     environment:
-      API_TOKEN: ${API_TOKEN:?Crea el archivo .env con API_TOKEN (ver .env.example)}
+      API_TOKEN: ${API_TOKEN:-}   # opcional: clave inicial del Atajo; después se gestiona en Configuración
       TARJETAS_FILE: /config/tarjetas.json
     volumes:
       - cuentas-datos:/data   # la base de datos SQLite persiste aquí
-      - ./config:/config:ro   # tus tarjetas (config/tarjetas.json, no se sube a git)
+      - ./config:/config:ro   # opcional: tarjetas a importar la primera vez
     restart: unless-stopped
 
 volumes:
