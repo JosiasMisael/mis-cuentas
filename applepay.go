@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -122,40 +121,6 @@ func contienePalabras(texto, frase string) bool {
 	return frase != "" && strings.Contains(" "+texto+" ", " "+frase+" ")
 }
 
-// reconocer deduce comercio, lugar y categoría de gasto a partir del texto que envía Wallet:
-// 1) una corrección guardada para ese mismo texto, 2) un comercio o lugar ya conocido que
-// aparezca dentro del texto, 3) palabras clave. Devuelve categoría 0 si no hay pista.
-func (s *Store) reconocer(original string) (comercio, lugar string, catID int64, err error) {
-	patron := normalizar(original)
-	err = s.db.QueryRow("SELECT comercio, lugar, categoria_id FROM reglas_comercio WHERE usuario_id = ? AND patron = ?", s.uid, patron).Scan(&comercio, &lugar, &catID)
-	if err == nil {
-		return comercio, lugar, catID, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", "", 0, err
-	}
-	comercio = original
-	sug, err := s.Sugerencias()
-	if err != nil {
-		return "", "", 0, err
-	}
-	mejor := 0
-	for _, c := range sug.Comercios {
-		n := normalizar(c.Nombre)
-		if len(n) >= 3 && len(n) > mejor && contienePalabras(patron, n) {
-			comercio, catID, mejor = c.Nombre, c.CategoriaID, len(n)
-		}
-	}
-	mejor = 0
-	for _, l := range sug.Lugares {
-		n := normalizar(l)
-		if len(n) >= 3 && len(n) > mejor && contienePalabras(patron, n) {
-			lugar, mejor = l, len(n)
-		}
-	}
-	return comercio, lugar, catID, nil
-}
-
 // RegistrarCompra guarda una compra recibida desde Apple Pay como gasto de la tarjeta indicada.
 func (s *Store) RegistrarCompra(textoComercio string, monto float64, tarjetaTxt, fecha string) (ResultadoApplePay, error) {
 	r, _, err := s.RegistrarCompraDe("apple-pay", Compra{Texto: textoComercio, Monto: monto, Tarjeta: tarjetaTxt, Fecha: fecha})
@@ -225,38 +190,11 @@ func (s *Store) registrar(origen string, c Compra) (ResultadoApplePay, error) {
 		}
 	}
 
-	comercio, lugar := "Compra con tarjeta", ""
-	var catID int64
-	if original != "" {
-		if comercio, lugar, catID, err = s.reconocer(original); err != nil {
-			return ResultadoApplePay{}, err
-		}
+	cl, err := s.clasificar(original, t)
+	if err != nil {
+		return ResultadoApplePay{}, err
 	}
-	var nombreCat string
-	if catID != 0 {
-		if err := s.db.QueryRow("SELECT nombre FROM categorias WHERE id = ? AND tipo = 'gasto' AND usuario_id = ?", catID, s.uid).Scan(&nombreCat); err != nil {
-			catID = 0 // la categoría guardada ya no sirve: se vuelve a deducir
-		}
-	}
-	if catID == 0 && original != "" { // palabras clave configuradas
-		palabras, err := s.Palabras()
-		if err != nil {
-			return ResultadoApplePay{}, err
-		}
-		if pc, ok := buscarPalabra(original, palabras); ok {
-			catID, nombreCat = pc.CategoriaID, pc.Categoria
-		}
-	}
-	if catID == 0 && t.CategoriaDefectoID != 0 { // categoría por defecto de la tarjeta
-		if err := s.db.QueryRow("SELECT nombre FROM categorias WHERE id = ? AND tipo = 'gasto' AND usuario_id = ?", t.CategoriaDefectoID, s.uid).Scan(&nombreCat); err == nil {
-			catID = t.CategoriaDefectoID
-		}
-	}
-	if catID == 0 {
-		if catID, nombreCat, err = s.categoriaDeReserva(); err != nil {
-			return ResultadoApplePay{}, fmt.Errorf("no hay categorías de gasto: %w", err)
-		}
-	}
+	comercio, lugar, catID, nombreCat := cl.Comercio, cl.Lugar, cl.CategoriaID, cl.Categoria
 	if fecha == "" {
 		fecha = time.Now().Format("2006-01-02")
 	}
