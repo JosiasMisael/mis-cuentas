@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"errors"
 	"regexp"
 	"strings"
 )
@@ -12,20 +11,9 @@ import (
 // ---------- Ajustes generales ----------
 
 // Ajuste devuelve el valor guardado para una clave ("" si no existe).
-func (s *Store) Ajuste(clave string) (string, error) {
-	var v string
-	err := s.db.QueryRow("SELECT valor FROM ajustes WHERE usuario_id = ? AND clave = ?", s.uid, clave).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return v, err
-}
+func (s *Store) Ajuste(clave string) (string, error) { return s.ajustes().Obtener(clave) }
 
-func (s *Store) GuardarAjuste(clave, valor string) error {
-	_, err := s.db.Exec(`INSERT INTO ajustes(usuario_id, clave, valor) VALUES(?, ?, ?)
-		ON CONFLICT(usuario_id, clave) DO UPDATE SET valor = excluded.valor`, s.uid, clave, valor)
-	return err
-}
+func (s *Store) GuardarAjuste(clave, valor string) error { return s.ajustes().Guardar(clave, valor) }
 
 // Config es lo que la interfaz necesita saber de la instalación.
 type Config struct {
@@ -108,15 +96,13 @@ func (s *Store) prepararConfig(tarjetas []TarjetaConfig) error {
 				if strings.HasPrefix(k, " ") {
 					completa = 1
 				}
-				if _, err := s.db.Exec(`INSERT OR IGNORE INTO palabras_clave(usuario_id, palabra, completa, categoria_id)
-					SELECT ?, ?, ?, id FROM categorias WHERE usuario_id = ? AND nombre = ? AND tipo = 'gasto'`, s.uid, strings.TrimSpace(k), completa, s.uid, r.Categoria); err != nil {
+				if err := s.palabras().CrearEnCategoriaNombrada(strings.TrimSpace(k), completa == 1, r.Categoria); err != nil {
 					return err
 				}
 			}
 		}
 		// Conserva el comportamiento anterior: una tarjeta "de gasolina" cae en Transporte por defecto.
-		if _, err := s.db.Exec(`UPDATE cuentas SET categoria_defecto_id = (SELECT id FROM categorias WHERE usuario_id = ? AND nombre = 'Transporte' AND tipo = 'gasto')
-			WHERE usuario_id = ? AND tipo = 'tarjeta' AND categoria_defecto_id IS NULL AND lower(nombre) LIKE '%gasolina%'`, s.uid, s.uid); err != nil {
+		if err := s.cuentas().AsignarCategoriaALasQueContienen("gasolina", "Transporte"); err != nil {
 			return err
 		}
 		if err := s.GuardarAjuste("palabras_sembradas", "1"); err != nil {
@@ -133,10 +119,15 @@ func (s *Store) prepararConfig(tarjetas []TarjetaConfig) error {
 	if v, err := s.Ajuste("configurado"); err != nil {
 		return err
 	} else if v == "" {
-		var n int
-		if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM movimientos WHERE usuario_id = ?) + (SELECT COUNT(*) FROM cuentas WHERE usuario_id = ? AND tipo = 'tarjeta')`, s.uid, s.uid).Scan(&n); err != nil {
+		movs, err := s.movimientos().Contar()
+		if err != nil {
 			return err
 		}
+		tarjs, err := s.cuentas().ContarTarjetas()
+		if err != nil {
+			return err
+		}
+		n := movs + tarjs
 		if n > 0 { // instalación que ya estaba en uso: no mostrar la bienvenida
 			return s.GuardarAjuste("configurado", "1")
 		}
@@ -355,25 +346,7 @@ type PalabraClave struct {
 	Categoria   string `json:"categoria"`
 }
 
-func (s *Store) Palabras() ([]PalabraClave, error) {
-	rows, err := s.db.Query(`SELECT p.id, p.palabra, p.completa, p.categoria_id, g.nombre
-		FROM palabras_clave p JOIN categorias g ON g.id = p.categoria_id WHERE p.usuario_id = ? ORDER BY g.nombre COLLATE NOCASE, p.palabra`, s.uid)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []PalabraClave{}
-	for rows.Next() {
-		var p PalabraClave
-		var completa int
-		if err := rows.Scan(&p.ID, &p.Palabra, &completa, &p.CategoriaID, &p.Categoria); err != nil {
-			return nil, err
-		}
-		p.Completa = completa != 0
-		out = append(out, p)
-	}
-	return out, rows.Err()
-}
+func (s *Store) Palabras() ([]PalabraClave, error) { return s.palabras().Listar() }
 
 func (s *Store) CrearPalabra(palabra string, categoriaID int64) (PalabraClave, error) {
 	p := normalizar(palabra)
@@ -391,27 +364,17 @@ func (s *Store) CrearPalabra(palabra string, categoriaID int64) (PalabraClave, e
 	if len(p) <= 3 { // las palabras muy cortas solo valen enteras, para no coincidir dentro de otras
 		completa = 1
 	}
-	res, err := s.db.Exec("INSERT INTO palabras_clave(usuario_id, palabra, completa, categoria_id) VALUES(?,?,?,?)", s.uid, p, completa, categoriaID)
+	id, err := s.palabras().Crear(p, completa == 1, categoriaID)
 	if err != nil {
 		if esUnico(err) {
 			return PalabraClave{}, invalido("la palabra %q ya está asignada a una categoría", p)
 		}
 		return PalabraClave{}, err
 	}
-	id, _ := res.LastInsertId()
 	return PalabraClave{ID: id, Palabra: p, Completa: completa == 1, CategoriaID: categoriaID, Categoria: nombreCat}, nil
 }
 
-func (s *Store) EliminarPalabra(id int64) error {
-	res, err := s.db.Exec("DELETE FROM palabras_clave WHERE id = ? AND usuario_id = ?", id, s.uid)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoExiste
-	}
-	return nil
-}
+func (s *Store) EliminarPalabra(id int64) error { return s.palabras().Eliminar(id) }
 
 // buscarPalabra devuelve la palabra clave más larga que aparece en el texto del comercio.
 func buscarPalabra(texto string, palabras []PalabraClave) (PalabraClave, bool) {

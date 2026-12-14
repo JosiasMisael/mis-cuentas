@@ -218,3 +218,10 @@ func (r repoMovimientos) LugaresConocidos() ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// Contar devuelve cuántos movimientos tiene el usuario.
+func (r repoMovimientos) Contar() (int, error) {
+	var n int
+	err := r.q.QueryRow("SELECT COUNT(*) FROM movimientos WHERE usuario_id = ?", r.uid).Scan(&n)
+	return n, err
+}

@@ -132,3 +132,18 @@ func (r repoCuentas) Eliminar(id int64) error {
 	}
 	return nil
 }
+
+// ContarTarjetas cuenta las tarjetas del usuario, archivadas o no.
+func (r repoCuentas) ContarTarjetas() (int, error) {
+	var n int
+	err := r.q.QueryRow("SELECT COUNT(*) FROM cuentas WHERE usuario_id = ? AND tipo = 'tarjeta'", r.uid).Scan(&n)
+	return n, err
+}
+
+// AsignarCategoriaALasQueContienen pone la categoría de gasto con ese nombre como categoría por
+// defecto de las tarjetas que no tienen una y cuyo nombre contiene el fragmento (sin importar mayúsculas).
+func (r repoCuentas) AsignarCategoriaALasQueContienen(fragmento, categoria string) error {
+	_, err := r.q.Exec(`UPDATE cuentas SET categoria_defecto_id = (SELECT id FROM categorias WHERE usuario_id = ? AND nombre = ? AND tipo = 'gasto')
+		WHERE usuario_id = ? AND tipo = 'tarjeta' AND categoria_defecto_id IS NULL AND lower(nombre) LIKE ?`, r.uid, categoria, r.uid, "%"+fragmento+"%")
+	return err
+}
