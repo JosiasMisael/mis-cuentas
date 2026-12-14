@@ -15,7 +15,7 @@ El Mac debe estar encendido y con Docker corriendo para recibir las compras.
 
 ## 2. Token secreto
 
-El archivo `.env` del proyecto contiene `API_TOKEN`. Ábrelo y copia el valor; el Atajo lo envía en la cabecera `X-Token`. Sin ese token, la app rechaza la petición.
+En la app, abre **⚙ Configuración → General → Atajo de Apple Pay** y copia la clave; el Atajo la envía en la cabecera `X-Token`. Sin esa clave, la app rechaza la petición. Si la regeneras, actualízala también en el Atajo.
 
 ## 3. Crear el Atajo
 
