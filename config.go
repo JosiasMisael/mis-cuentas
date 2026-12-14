@@ -212,29 +212,23 @@ func (s *Store) CrearCuentaNueva(n NuevaCuenta) (Cuenta, error) {
 	if err != nil {
 		return Cuenta{}, err
 	}
-	res, err := s.db.Exec("INSERT INTO cuentas(usuario_id, nombre, saldo_inicial, tipo, ultimos4, categoria_defecto_id) VALUES(?,?,?,?,?,?)",
-		s.uid, n.Nombre, aCentavos(n.SaldoInicial), n.Tipo, u4, def)
+	id, err := s.cuentas().Crear(n.Nombre, n.Tipo, u4, aCentavos(n.SaldoInicial), def)
 	if err != nil {
 		if esUnico(err) {
 			return Cuenta{}, invalido("ya existe una cuenta o tarjeta llamada %q", n.Nombre)
 		}
 		return Cuenta{}, err
 	}
-	id, _ := res.LastInsertId()
 	return Cuenta{ID: id, Nombre: n.Nombre, Tipo: n.Tipo, Ultimos4: u4, Saldo: n.SaldoInicial, CategoriaDefectoID: n.CategoriaDefectoID}, nil
 }
 
 func (s *Store) EditarCuenta(id int64, e EdicionCuenta) error {
-	var nombre, u4 string
-	var archivada int
-	var def sql.NullInt64
-	err := s.db.QueryRow("SELECT nombre, ultimos4, archivada, categoria_defecto_id FROM cuentas WHERE id = ? AND usuario_id = ?", id, s.uid).Scan(&nombre, &u4, &archivada, &def)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNoExiste
-	}
+	repo := s.cuentas()
+	f, err := repo.Obtener(id)
 	if err != nil {
 		return err
 	}
+	nombre, u4, archivada := f.Nombre, f.Ultimos4, f.Archivada
 	if e.Nombre != nil {
 		if nombre = strings.TrimSpace(*e.Nombre); nombre == "" {
 			return invalido("el nombre no puede estar vacío")
@@ -246,21 +240,18 @@ func (s *Store) EditarCuenta(id int64, e EdicionCuenta) error {
 		}
 	}
 	if e.Archivada != nil {
-		archivada = 0
-		if *e.Archivada {
-			archivada = 1
-		}
+		archivada = *e.Archivada
 	}
-	var defVal any
-	if def.Valid {
-		defVal = def.Int64
+	var def any
+	if f.CategoriaDefectoID.Valid {
+		def = f.CategoriaDefectoID.Int64
 	}
 	if e.CategoriaDefectoID != nil {
-		if defVal, err = s.categoriaGastoONula(*e.CategoriaDefectoID); err != nil {
+		if def, err = s.categoriaGastoONula(*e.CategoriaDefectoID); err != nil {
 			return err
 		}
 	}
-	_, err = s.db.Exec("UPDATE cuentas SET nombre = ?, ultimos4 = ?, archivada = ?, categoria_defecto_id = ? WHERE id = ? AND usuario_id = ?", nombre, u4, archivada, defVal, id, s.uid)
+	err = repo.Actualizar(id, nombre, u4, archivada, def)
 	if esUnico(err) {
 		return invalido("ya existe una cuenta o tarjeta llamada %q", nombre)
 	}
@@ -276,14 +267,7 @@ func (s *Store) EliminarCuenta(id int64) error {
 	if n > 0 {
 		return invalido("tiene movimientos registrados; archívala en lugar de eliminarla")
 	}
-	res, err := s.db.Exec("DELETE FROM cuentas WHERE id = ? AND usuario_id = ?", id, s.uid)
-	if err != nil {
-		return err
-	}
-	if c, _ := res.RowsAffected(); c == 0 {
-		return ErrNoExiste
-	}
-	return nil
+	return s.cuentas().Eliminar(id)
 }
 
 // ---------- Categorías ----------

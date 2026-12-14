@@ -412,7 +412,7 @@ type TarjetaConfig struct {
 
 func (s *Store) asegurarTarjetas(tarjetas []TarjetaConfig) error {
 	for _, t := range tarjetas {
-		if _, err := s.db.Exec("INSERT OR IGNORE INTO cuentas(usuario_id, nombre, tipo, ultimos4) VALUES(?, ?, 'tarjeta', ?)", s.uid, t.Nombre, t.Ultimos4); err != nil {
+		if err := s.cuentas().CrearSiFalta(t.Nombre, "tarjeta", t.Ultimos4); err != nil {
 			return err
 		}
 	}
@@ -450,7 +450,7 @@ func (s *Store) sembrar() error {
 		}
 	}
 	for _, nombre := range []string{"Efectivo", "Banco"} {
-		if _, err := s.db.Exec("INSERT INTO cuentas(usuario_id, nombre) VALUES(?, ?)", s.uid, nombre); err != nil {
+		if _, err := s.cuentas().Crear(nombre, "cuenta", "", 0, nil); err != nil {
 			return err
 		}
 	}
@@ -466,34 +466,7 @@ func (s *Store) Cuentas(mes string, todas bool) ([]Cuenta, error) {
 	if err := validarMes(mes); err != nil {
 		return nil, err
 	}
-	incluir := 0
-	if todas {
-		incluir = 1
-	}
-	rows, err := s.db.Query(`
-		SELECT c.id, c.nombre, c.tipo, c.ultimos4, c.archivada, COALESCE(c.categoria_defecto_id, 0),
-		  c.saldo_inicial + COALESCE(SUM(CASE m.tipo WHEN 'ingreso' THEN m.monto ELSE -m.monto END), 0),
-		  COALESCE(SUM(CASE WHEN m.tipo = 'gasto' AND substr(m.fecha,1,7) = ? THEN m.monto END), 0)
-		FROM cuentas c LEFT JOIN movimientos m ON m.cuenta_id = c.id
-		WHERE c.usuario_id = ? AND (? = 1 OR c.archivada = 0)
-		GROUP BY c.id ORDER BY (c.tipo = 'tarjeta'), c.id`, mes, s.uid, incluir)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Cuenta{}
-	for rows.Next() {
-		var c Cuenta
-		var saldo, gasto int64
-		var archivada int
-		if err := rows.Scan(&c.ID, &c.Nombre, &c.Tipo, &c.Ultimos4, &archivada, &c.CategoriaDefectoID, &saldo, &gasto); err != nil {
-			return nil, err
-		}
-		c.Archivada = archivada != 0
-		c.Saldo, c.GastoMes = deCentavos(saldo), deCentavos(gasto)
-		out = append(out, c)
-	}
-	return out, rows.Err()
+	return s.cuentas().Listar(mes, todas)
 }
 
 func (s *Store) CrearCuenta(nombre string, saldoInicial float64) (Cuenta, error) {
@@ -549,14 +522,14 @@ func (s *Store) AgregarMovimiento(n NuevoMovimiento) (int64, error) {
 	if _, err := time.Parse("2006-01-02", n.Fecha); err != nil {
 		return 0, invalido("la fecha debe tener formato AAAA-MM-DD")
 	}
-	var tipoCuenta, nombreCuenta string
-	if err := s.db.QueryRow("SELECT tipo, nombre FROM cuentas WHERE id=? AND usuario_id=?", n.CuentaID, s.uid).Scan(&tipoCuenta, &nombreCuenta); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, invalido("la cuenta no existe")
-		}
+	cuenta, err := s.cuentas().Obtener(n.CuentaID)
+	if errors.Is(err, ErrNoExiste) {
+		return 0, invalido("la cuenta no existe")
+	}
+	if err != nil {
 		return 0, err
 	}
-	medio, err := medioDePago(n.Tipo, tipoCuenta, nombreCuenta, n.Medio)
+	medio, err := medioDePago(n.Tipo, cuenta.Tipo, cuenta.Nombre, n.Medio)
 	if err != nil {
 		return 0, err
 	}

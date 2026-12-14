@@ -161,31 +161,17 @@ func (s *Store) registrar(origen string, c Compra) (ResultadoApplePay, error) {
 	if monto <= 0 {
 		return ResultadoApplePay{}, invalido("el monto debe ser mayor que cero")
 	}
-	rows, err := s.db.Query("SELECT id, nombre, tipo, ultimos4, COALESCE(categoria_defecto_id, 0) FROM cuentas WHERE usuario_id = ? AND tipo = 'tarjeta' AND archivada = 0", s.uid)
+	tarjetas, err := s.cuentas().TarjetasActivas()
 	if err != nil {
 		return ResultadoApplePay{}, err
-	}
-	var tarjetas []Cuenta
-	for rows.Next() {
-		var c Cuenta
-		if err := rows.Scan(&c.ID, &c.Nombre, &c.Tipo, &c.Ultimos4, &c.CategoriaDefectoID); err != nil {
-			_ = rows.Close()
-			return ResultadoApplePay{}, err
-		}
-		tarjetas = append(tarjetas, c)
-	}
-	errIter := rows.Err()
-	_ = rows.Close()
-	if errIter != nil {
-		return ResultadoApplePay{}, errIter
 	}
 
 	t, ok := elegirTarjeta(tarjetaTxt, tarjetas)
 	if !ok {
-		if _, err := s.db.Exec("INSERT OR IGNORE INTO cuentas(usuario_id, nombre, tipo) VALUES(?, ?, 'tarjeta')", s.uid, tarjetaSinAsignar); err != nil {
+		if err := s.cuentas().CrearSiFalta(tarjetaSinAsignar, "tarjeta", ""); err != nil {
 			return ResultadoApplePay{}, err
 		}
-		if err := s.db.QueryRow("SELECT id, nombre FROM cuentas WHERE usuario_id = ? AND nombre = ?", s.uid, tarjetaSinAsignar).Scan(&t.ID, &t.Nombre); err != nil {
+		if t, err = s.cuentas().PorNombre(tarjetaSinAsignar); err != nil {
 			return ResultadoApplePay{}, err
 		}
 	}
