@@ -54,3 +54,29 @@ func TestEsUnica(t *testing.T) {
 		t.Error("solo debe reconocer la violación de restricción única")
 	}
 }
+
+func TestMigracionesVersionadas(t *testing.T) {
+	ruta := t.TempDir() + "/v.db"
+	s, err := Abrir(ruta, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != versionEsquema() {
+		t.Fatalf("versión = %d (err %v), esperaba %d", v, err, versionEsquema())
+	}
+	// Reabrir no repite ni rompe nada.
+	_ = s.Cerrar()
+	s, err = Abrir(ruta, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Una base de una versión futura se rechaza en vez de dañarse.
+	if _, err := s.db.Exec("PRAGMA user_version = 999"); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Cerrar()
+	if _, err := Abrir(ruta, nil); err == nil {
+		t.Fatal("debía rechazar una base con versión mayor que la de la app")
+	}
+}

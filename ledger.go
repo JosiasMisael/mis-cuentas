@@ -255,8 +255,42 @@ func (s *Store) tieneColumna(tabla, columna string) (bool, error) {
 	return false, rows.Err()
 }
 
-// migrar añade las columnas nuevas a bases de datos creadas con una versión anterior.
+// migraciones son los cambios de esquema en orden. La posición (empezando en 1) es la versión que
+// queda guardada en PRAGMA user_version. Para cambiar el esquema se AÑADE un paso al final; nunca se
+// reordena ni se edita uno ya publicado. Cada paso debe poder repetirse sin dañar datos, porque las
+// bases creadas antes de existir el versionado empiezan en 0 y los recorren todos.
+var migraciones = []func(*Store) error{
+	(*Store).migrarColumnas,
+	(*Store).migrarUsuarios,
+	(*Store).migrarRellenos,
+}
+
+// versionEsquema es la versión a la que deja la base el último paso de migraciones.
+func versionEsquema() int { return len(migraciones) }
+
+// migrar aplica los pasos pendientes y guarda la versión después de cada uno.
 func (s *Store) migrar() error {
+	var v int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return err
+	}
+	if v > versionEsquema() {
+		return fmt.Errorf("la base tiene la versión %d y esta app solo conoce hasta la %d: actualiza la app", v, versionEsquema())
+	}
+	for i := v; i < versionEsquema(); i++ {
+		if err := migraciones[i](s); err != nil {
+			return fmt.Errorf("migración %d: %w", i+1, err)
+		}
+		// PRAGMA no admite parámetros; el número sale de un contador interno, no de datos externos.
+		if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrarColumnas añade las columnas nuevas a bases de datos creadas con una versión anterior.
+func (s *Store) migrarColumnas() error {
 	altas := []struct{ tabla, col, def string }{
 		{"cuentas", "tipo", "TEXT NOT NULL DEFAULT 'cuenta'"},
 		{"cuentas", "ultimos4", "TEXT NOT NULL DEFAULT ''"},
@@ -280,10 +314,11 @@ func (s *Store) migrar() error {
 			}
 		}
 	}
-	if err := s.migrarUsuarios(); err != nil {
-		return err
-	}
-	// Completa los datos nuevos en movimientos guardados por versiones anteriores.
+	return nil
+}
+
+// migrarRellenos completa los datos nuevos en movimientos guardados por versiones anteriores.
+func (s *Store) migrarRellenos() error {
 	rellenos := []string{
 		`UPDATE movimientos SET medio = CASE
 		   WHEN (SELECT tipo FROM cuentas WHERE id = cuenta_id) = 'tarjeta' THEN 'tarjeta'
