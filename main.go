@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -212,7 +213,34 @@ func nuevoServidor(s *Store) http.Handler {
 
 	sub, _ := fs.Sub(web, "web")
 	mux.Handle("GET /", http.FileServer(http.FS(sub)))
-	return mux
+	return soloMismoOrigen(mux)
+}
+
+// soloMismoOrigen protege contra CSRF: una página de otro sitio abierta en tu navegador no puede
+// cambiar datos de la app (por ejemplo regenerar la clave del Atajo). Las peticiones que modifican
+// datos se rechazan si el navegador dice que vienen de otro origen (Sec-Fetch-Site u Origin).
+// Las que no traen esas cabeceras (curl, el Atajo) pasan. /api/apple-pay queda fuera porque ya
+// exige la clave X-Token y la llama el Atajo, no un navegador.
+func soloMismoOrigen(sig http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions &&
+			r.URL.Path != "/api/apple-pay" && !origenPermitido(r) {
+			http.Error(w, `{"error":"petición de otro origen rechazada"}`, http.StatusForbidden)
+			return
+		}
+		sig.ServeHTTP(w, r)
+	})
+}
+
+func origenPermitido(r *http.Request) bool {
+	if fs := r.Header.Get("Sec-Fetch-Site"); fs != "" && fs != "same-origin" && fs != "none" {
+		return false
+	}
+	if o := r.Header.Get("Origin"); o != "" {
+		u, err := url.Parse(o)
+		return err == nil && u.Host == r.Host
+	}
+	return true
 }
 
 func paramMes(r *http.Request) string {
