@@ -21,6 +21,14 @@ Actualizado: 14 de diciembre de 2026.
 | 10. Rendimiento de tarjetas | Cashback, puntos y qué tarjeta conviene | Pendiente |
 | 11. SaaS | Usuarios, contraseñas, Postgres, despliegue | Futuro |
 
+Mejoras de arquitectura (sin cambio visible), hechas el 14 de diciembre de 2026:
+
+- [x] Transacciones (`enTx`) en las operaciones de varios pasos; un duplicado concurrente se responde como duplicado, no como error.
+- [x] Migraciones versionadas con `PRAGMA user_version`.
+- [x] Cadena de reconocimiento: cada regla de categorización es un paso independiente y ordenado.
+- [x] Repositorios por tabla con el filtro por usuario centralizado; una prueba impide SQL fuera de ellos.
+- [ ] `/healthz`, respaldos de la base, dividir `nuevoServidor`.
+
 En paralelo: actividad de UNIR (fork de `cicd-pr-unir`, rama `ejercicio`, workflow de CI, pull request, capturas e informe).
 
 ## Fase 4. Verificación (lo primero)
