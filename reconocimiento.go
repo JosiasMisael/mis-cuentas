@@ -47,22 +47,12 @@ func (s *Store) clasificar(texto string, t Cuenta) (Clasificacion, error) {
 	return c, nil
 }
 
-// nombreCategoriaGasto devuelve el nombre de la categoría si existe y es de gasto.
-func (s *Store) nombreCategoriaGasto(id int64) (string, bool, error) {
-	var nombre string
-	err := s.db.QueryRow("SELECT nombre FROM categorias WHERE id = ? AND tipo = 'gasto' AND usuario_id = ?", id, s.uid).Scan(&nombre)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	return nombre, err == nil, err
-}
-
 // fijarCategoria asigna la categoría solo si sirve (existe y es de gasto).
 func (s *Store) fijarCategoria(c *Clasificacion, id int64) error {
 	if id == 0 {
 		return nil
 	}
-	nombre, ok, err := s.nombreCategoriaGasto(id)
+	nombre, ok, err := s.categorias().NombreDeGasto(id)
 	if err != nil || !ok {
 		return err // una categoría guardada que ya no sirve se ignora y se sigue deduciendo
 	}

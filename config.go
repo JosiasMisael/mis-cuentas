@@ -178,11 +178,11 @@ func (s *Store) categoriaGastoONula(id int64) (any, error) {
 	if id == 0 {
 		return nil, nil
 	}
-	var n int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM categorias WHERE id = ? AND tipo = 'gasto' AND usuario_id = ?", id, s.uid).Scan(&n); err != nil {
+	_, ok, err := s.categorias().NombreDeGasto(id)
+	if err != nil {
 		return nil, err
 	}
-	if n == 0 {
+	if !ok {
 		return nil, invalido("la categoría por defecto debe ser una categoría de gasto existente")
 	}
 	return id, nil
@@ -301,24 +301,19 @@ func (s *Store) CrearCategoria(nombre, tipo string) (Categoria, error) {
 	if tipo != "ingreso" && tipo != "gasto" {
 		return Categoria{}, invalido("el tipo debe ser 'ingreso' o 'gasto'")
 	}
-	res, err := s.db.Exec("INSERT INTO categorias(usuario_id, nombre, tipo) VALUES(?, ?, ?)", s.uid, nombre, tipo)
+	id, err := s.categorias().Crear(nombre, tipo)
 	if err != nil {
 		if esUnico(err) {
 			return Categoria{}, invalido("ya existe la categoría %q", nombre)
 		}
 		return Categoria{}, err
 	}
-	id, _ := res.LastInsertId()
 	return Categoria{ID: id, Nombre: nombre, Tipo: tipo}, nil
 }
 
 func (s *Store) EditarCategoria(id int64, e EdicionCategoria) error {
-	var nombre string
-	var oculta int
-	err := s.db.QueryRow("SELECT nombre, oculta FROM categorias WHERE id = ? AND usuario_id = ?", id, s.uid).Scan(&nombre, &oculta)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNoExiste
-	}
+	repo := s.categorias()
+	nombre, _, oculta, err := repo.Obtener(id)
 	if err != nil {
 		return err
 	}
@@ -328,12 +323,9 @@ func (s *Store) EditarCategoria(id int64, e EdicionCategoria) error {
 		}
 	}
 	if e.Oculta != nil {
-		oculta = 0
-		if *e.Oculta {
-			oculta = 1
-		}
+		oculta = *e.Oculta
 	}
-	_, err = s.db.Exec("UPDATE categorias SET nombre = ?, oculta = ? WHERE id = ? AND usuario_id = ?", nombre, oculta, id, s.uid)
+	err = repo.Actualizar(id, nombre, oculta)
 	if esUnico(err) {
 		return invalido("ya existe la categoría %q", nombre)
 	}
@@ -342,46 +334,32 @@ func (s *Store) EditarCategoria(id int64, e EdicionCategoria) error {
 
 // EliminarCategoria borra una categoría sin uso; si ya tiene movimientos hay que ocultarla.
 func (s *Store) EliminarCategoria(id int64) error {
-	var tipo string
-	err := s.db.QueryRow("SELECT tipo FROM categorias WHERE id = ? AND usuario_id = ?", id, s.uid).Scan(&tipo)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrNoExiste
-	}
+	_, tipo, _, err := s.categorias().Obtener(id)
 	if err != nil {
 		return err
 	}
-	var usos, hermanas int
-	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM movimientos WHERE categoria_id = ? AND usuario_id = ?) + (SELECT COUNT(*) FROM reglas_comercio WHERE categoria_id = ? AND usuario_id = ?)`, id, s.uid, id, s.uid).Scan(&usos); err != nil {
+	usos, err := s.categorias().Usos(id)
+	if err != nil {
 		return err
 	}
 	if usos > 0 {
 		return invalido("la categoría ya tiene movimientos; ocúltala en lugar de eliminarla")
 	}
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM categorias WHERE tipo = ? AND id != ? AND usuario_id = ?", tipo, id, s.uid).Scan(&hermanas); err != nil {
+	hermanas, err := s.categorias().OtrasDelTipo(id, tipo)
+	if err != nil {
 		return err
 	}
 	if hermanas == 0 {
 		return invalido("debe quedar al menos una categoría de %s", tipo)
 	}
-	for _, q := range []string{
-		"DELETE FROM palabras_clave WHERE categoria_id = ? AND usuario_id = ?",
-		"UPDATE cuentas SET categoria_defecto_id = NULL WHERE categoria_defecto_id = ? AND usuario_id = ?",
-		"DELETE FROM categorias WHERE id = ? AND usuario_id = ?",
-	} {
-		if _, err := s.db.Exec(q, id, s.uid); err != nil {
-			return err
-		}
-	}
-	return nil
+	// Las tres escrituras van juntas: o se borra todo o no se toca nada.
+	return s.enTx(func(tx *sql.Tx) error {
+		return repoCategorias{q: tx, uid: s.uid}.Eliminar(id)
+	})
 }
 
 // categoriaDeReserva es la que recibe una compra cuando no hay ninguna pista ("Otros gastos" si existe).
-func (s *Store) categoriaDeReserva() (int64, string, error) {
-	var id int64
-	var nombre string
-	err := s.db.QueryRow("SELECT id, nombre FROM categorias WHERE usuario_id = ? AND tipo = 'gasto' ORDER BY (nombre = 'Otros gastos') DESC, id DESC LIMIT 1", s.uid).Scan(&id, &nombre)
-	return id, nombre, err
-}
+func (s *Store) categoriaDeReserva() (int64, string, error) { return s.categorias().Reserva() }
 
 // ---------- Palabras clave (comercio -> categoría) ----------
 
@@ -418,13 +396,12 @@ func (s *Store) CrearPalabra(palabra string, categoriaID int64) (PalabraClave, e
 	if len(p) < 2 {
 		return PalabraClave{}, invalido("la palabra debe tener al menos 2 letras")
 	}
-	var nombreCat string
-	err := s.db.QueryRow("SELECT nombre FROM categorias WHERE id = ? AND tipo = 'gasto' AND usuario_id = ?", categoriaID, s.uid).Scan(&nombreCat)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PalabraClave{}, invalido("elige una categoría de gasto")
-	}
+	nombreCat, ok, err := s.categorias().NombreDeGasto(categoriaID)
 	if err != nil {
 		return PalabraClave{}, err
+	}
+	if !ok {
+		return PalabraClave{}, invalido("elige una categoría de gasto")
 	}
 	completa := 0
 	if len(p) <= 3 { // las palabras muy cortas solo valen enteras, para no coincidir dentro de otras

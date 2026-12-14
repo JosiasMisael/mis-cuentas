@@ -436,17 +436,16 @@ func (s *Store) enTx(f func(tx *sql.Tx) error) error {
 }
 
 func (s *Store) sembrar() error {
-	var n int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM categorias WHERE usuario_id = ?", s.uid).Scan(&n); err != nil || n > 0 {
+	if hay, err := s.categorias().HayAlguna(); err != nil || hay {
 		return err
 	}
 	for _, nombre := range []string{"Alimentación", "Transporte", "Vivienda", "Servicios", "Salud", "Educación", "Ocio", "Otros gastos"} {
-		if _, err := s.db.Exec("INSERT INTO categorias(usuario_id, nombre, tipo) VALUES(?, ?, 'gasto')", s.uid, nombre); err != nil {
+		if _, err := s.categorias().Crear(nombre, "gasto"); err != nil {
 			return err
 		}
 	}
 	for _, nombre := range []string{"Salario", "Ventas", "Otros ingresos"} {
-		if _, err := s.db.Exec("INSERT INTO categorias(usuario_id, nombre, tipo) VALUES(?, ?, 'ingreso')", s.uid, nombre); err != nil {
+		if _, err := s.categorias().Crear(nombre, "ingreso"); err != nil {
 			return err
 		}
 	}
@@ -501,24 +500,7 @@ func (s *Store) CrearCuenta(nombre string, saldoInicial float64) (Cuenta, error)
 	return s.CrearCuentaNueva(NuevaCuenta{Nombre: nombre, Tipo: "cuenta", SaldoInicial: saldoInicial})
 }
 
-func (s *Store) Categorias() ([]Categoria, error) {
-	rows, err := s.db.Query("SELECT id, nombre, tipo, oculta FROM categorias WHERE usuario_id = ? ORDER BY tipo DESC, id", s.uid)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Categoria{}
-	for rows.Next() {
-		var c Categoria
-		var oculta int
-		if err := rows.Scan(&c.ID, &c.Nombre, &c.Tipo, &oculta); err != nil {
-			return nil, err
-		}
-		c.Oculta = oculta != 0
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
+func (s *Store) Categorias() ([]Categoria, error) { return s.categorias().Listar() }
 
 // medioDePago decide el medio de un movimiento según la cuenta usada y lo que pidió el usuario.
 func medioDePago(tipoMov, tipoCuenta, nombreCuenta, pedido string) (string, error) {
@@ -578,11 +560,11 @@ func (s *Store) AgregarMovimiento(n NuevoMovimiento) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var existe int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM categorias WHERE id=? AND tipo=? AND usuario_id=?", n.CategoriaID, n.Tipo, s.uid).Scan(&existe); err != nil {
+	existe, err := s.categorias().ExisteDeTipo(n.CategoriaID, n.Tipo)
+	if err != nil {
 		return 0, err
 	}
-	if existe == 0 {
+	if !existe {
 		return 0, invalido("la categoría no existe o no corresponde al tipo %q", n.Tipo)
 	}
 	res, err := s.db.Exec(
@@ -714,11 +696,11 @@ func (s *Store) EditarMovimiento(id int64, e Edicion) error {
 		return err
 	}
 	if e.CategoriaID != nil {
-		var tipoCat string
-		if err := s.db.QueryRow("SELECT tipo FROM categorias WHERE id=? AND usuario_id=?", *e.CategoriaID, s.uid).Scan(&tipoCat); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return invalido("la categoría no existe")
-			}
+		_, tipoCat, _, err := s.categorias().Obtener(*e.CategoriaID)
+		if errors.Is(err, ErrNoExiste) {
+			return invalido("la categoría no existe")
+		}
+		if err != nil {
 			return err
 		}
 		if tipoCat != tipo {
