@@ -14,6 +14,7 @@
       <strong id="mes-txt"></strong>
       <button id="sig" aria-label="Mes siguiente">›</button>
     </div>
+    <button class="engrane" id="abrir-cfg" aria-label="Configuración" title="Configuración">⚙ Configuración</button>
   </header>
 
   <main>
@@ -39,14 +40,28 @@
           <label>Monto
             <input class="monto" id="monto" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00" required>
           </label>
-          <label>Descripción
-            <input id="desc" maxlength="120" placeholder="Ej. Compras del súper" required>
+          <label><span id="lbl-desc">Comercio</span>
+            <input id="desc" maxlength="120" list="dl-comercios" autocomplete="off" placeholder="Ej. Walmart, Shell, Farmacia…" required>
+          </label>
+          <label id="wrap-lugar">Lugar <span class="opc">(centro comercial o sucursal, opcional)</span>
+            <input id="lugar" maxlength="80" list="dl-lugares" autocomplete="off" placeholder="Ej. Oakland Mall">
           </label>
           <div class="fila">
             <label>Categoría <select id="cat" required></select></label>
-            <label>Cuenta <select id="cuenta" required></select></label>
+            <label><span id="lbl-cuenta">Pagado con</span> <select id="cuenta" required></select></label>
           </div>
-          <label>Fecha <input id="fecha" type="date" required></label>
+          <div class="fila">
+            <label id="wrap-medio">Medio de pago
+              <select id="medio">
+                <option value="efectivo">Efectivo</option>
+                <option value="debito">Tarjeta de débito</option>
+                <option value="transferencia">Transferencia</option>
+              </select>
+            </label>
+            <label>Fecha <input id="fecha" type="date" required></label>
+          </div>
+          <datalist id="dl-comercios"></datalist>
+          <datalist id="dl-lugares"></datalist>
           <button class="guardar">Guardar movimiento</button>
           <p class="msg" id="msg" role="status"></p>
         </form>
@@ -71,12 +86,99 @@
     </section>
   </main>
 
+  <dialog id="cfg" class="grande">
+    <div class="cfg-cab">
+      <h2>Configuración</h2>
+      <button type="button" class="sec" id="cfg-x">Cerrar</button>
+    </div>
+    <div class="bienvenida" id="cfg-hola" hidden>
+      <strong>Te damos la bienvenida.</strong> Elige tu moneda y agrega tus tarjetas y cuentas. Todo se puede cambiar después.
+      <button type="button" class="guardar" id="cfg-listo">Listo, empezar</button>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button type="button" data-tab="general" aria-selected="true">General</button>
+      <button type="button" data-tab="cuentas">Tarjetas y cuentas</button>
+      <button type="button" data-tab="categorias">Categorías</button>
+      <button type="button" data-tab="reglas">Reglas automáticas</button>
+    </nav>
+    <p class="msg" id="cfg-msg" role="status"></p>
+
+    <section data-panel="general">
+      <h3>Moneda</h3>
+      <form class="linea" id="f-moneda">
+        <input id="c-moneda" maxlength="5" aria-label="Símbolo de moneda" style="max-width:110px" required>
+        <button class="sec">Guardar</button>
+        <span class="nota">Símbolo que se muestra junto a los montos (Q, $, MXN…).</span>
+      </form>
+      <h3>Atajo de Apple Pay</h3>
+      <p class="nota">El Atajo del iPhone envía cada compra a esta dirección, con la clave en la cabecera <code>X-Token</code>. Desde el iPhone, cambia <code>localhost</code> por la dirección de la computadora donde corre la app.</p>
+      <label>Dirección <input id="c-url" readonly></label>
+      <label>Clave
+        <span class="linea"><input id="c-token" readonly>
+          <button type="button" class="sec" id="c-copiar">Copiar</button>
+          <button type="button" class="sec" id="c-regen">Regenerar</button></span>
+      </label>
+    </section>
+
+    <section data-panel="cuentas" hidden>
+      <p class="nota">Los cambios se guardan al salir de cada campo. Una tarjeta o cuenta con movimientos no se elimina: se archiva y conserva su historial.</p>
+      <div id="c-cuentas"></div>
+      <h3>Agregar</h3>
+      <form class="linea" id="f-cuenta">
+        <select id="nc-tipo" aria-label="Tipo"><option value="tarjeta">Tarjeta</option><option value="cuenta">Cuenta</option></select>
+        <input id="nc-nombre" placeholder="Nombre (como aparece en Wallet)" maxlength="60" required>
+        <input id="nc-u4" placeholder="Últimos 4" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" style="max-width:110px">
+        <input id="nc-saldo" type="number" step="0.01" placeholder="Saldo inicial" style="max-width:140px" hidden>
+        <button class="guardar">Agregar</button>
+      </form>
+    </section>
+
+    <section data-panel="categorias" hidden>
+      <p class="nota">Una categoría oculta deja de ofrecerse al registrar, pero sus movimientos se conservan.</p>
+      <h3>De gasto</h3><div id="c-cat-gasto"></div>
+      <h3>De ingreso</h3><div id="c-cat-ingreso"></div>
+      <h3>Agregar</h3>
+      <form class="linea" id="f-cat">
+        <select id="ncat-tipo" aria-label="Tipo"><option value="gasto">Gasto</option><option value="ingreso">Ingreso</option></select>
+        <input id="ncat-nombre" placeholder="Nombre de la categoría" maxlength="40" required>
+        <button class="guardar">Agregar</button>
+      </form>
+    </section>
+
+    <section data-panel="reglas" hidden>
+      <p class="nota">Si el texto de una compra automática contiene una de estas palabras, se le asigna esa categoría. Si coinciden varias, gana la más larga. Tus correcciones en la lista de movimientos tienen prioridad sobre estas reglas.</p>
+      <form class="linea" id="f-palabra">
+        <input id="np-palabra" placeholder="Palabra (ej. veterinaria)" maxlength="40" required>
+        <select id="np-cat" aria-label="Categoría" required></select>
+        <button class="guardar">Agregar</button>
+      </form>
+      <div id="c-palabras"></div>
+    </section>
+  </dialog>
+
+  <dialog id="dlg">
+    <form id="dlg-f">
+      <h2>Corregir compra</h2>
+      <p class="vacio" id="dlg-orig"></p>
+      <label>Comercio <input id="dlg-com" maxlength="120" list="dl-comercios" autocomplete="off" required></label>
+      <label>Lugar <span class="opc">(opcional)</span> <input id="dlg-lug" maxlength="80" list="dl-lugares" autocomplete="off"></label>
+      <p class="nota" id="dlg-nota"></p>
+      <div class="acciones">
+        <button type="button" class="sec" id="dlg-x">Cancelar</button>
+        <button class="guardar">Guardar</button>
+      </div>
+    </form>
+  </dialog>
+
   <script>
     const $ = id => document.getElementById(id);
-    const M = "Q"; // moneda
+    let M = "Q"; // moneda (se lee de Configuración)
     const fmt = n => M + " " + n.toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const hoy = () => new Date().toLocaleDateString("sv"); // AAAA-MM-DD en hora local
-    const state = { mes: hoy().slice(0, 7), tipo: "gasto", cuenta: 0, cuentas: [], categorias: [] };
+    const state = { mes: hoy().slice(0, 7), tipo: "gasto", cuenta: 0, cuentas: [], categorias: [], sug: { comercios: [], lugares: [] } };
+    const MEDIOS = { efectivo: "Efectivo", debito: "Débito", transferencia: "Transferencia" };
+    const recordar = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+    const recordado = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 
     async function api(url, opts) {
       const r = await fetch(url, opts);
@@ -101,9 +203,30 @@
       $("t-gasto").setAttribute("aria-pressed", state.tipo === "gasto");
       $("t-ingreso").setAttribute("aria-pressed", state.tipo === "ingreso");
       const sel = $("cat"); sel.innerHTML = "";
-      for (const c of state.categorias.filter(c => c.tipo === state.tipo)) {
+      for (const c of state.categorias.filter(c => c.tipo === state.tipo && !c.oculta)) {
         const o = document.createElement("option"); o.value = c.id; o.textContent = c.nombre; sel.append(o);
       }
+      const gasto = state.tipo === "gasto";
+      $("lbl-desc").textContent = gasto ? "Comercio" : "Descripción";
+      $("desc").placeholder = gasto ? "Ej. Walmart, Shell, Farmacia…" : "Ej. Salario de diciembre";
+      $("lbl-cuenta").textContent = gasto ? "Pagado con" : "Entra a";
+      $("wrap-lugar").hidden = !gasto;
+      pintarMedio();
+    }
+
+    // El medio de pago solo se pregunta si el gasto no es con una tarjeta de crédito.
+    function pintarMedio() {
+      const c = state.cuentas.find(c => c.id === +$("cuenta").value);
+      const ver = state.tipo === "gasto" && c && c.tipo !== "tarjeta";
+      $("wrap-medio").hidden = !ver;
+      if (ver && !$("medio").dataset.tocado) $("medio").value = c.nombre === "Efectivo" ? "efectivo" : "debito";
+    }
+
+    async function cargarSugerencias() {
+      state.sug = await api("/api/sugerencias");
+      const dc = $("dl-comercios"), dl = $("dl-lugares"); dc.innerHTML = ""; dl.innerHTML = "";
+      for (const c of state.sug.comercios) { const o = document.createElement("option"); o.value = c.nombre; dc.append(o); }
+      for (const l of state.sug.lugares) { const o = document.createElement("option"); o.value = l; dl.append(o); }
     }
 
     const etiqueta = c => c.nombre + (c.ultimos4 ? " ·" + c.ultimos4 : "");
@@ -121,12 +244,8 @@
       }
       const n = document.createElement("button");
       n.className = "chip nueva"; n.textContent = "+ Cuenta";
-      n.onclick = async () => {
-        const nombre = prompt("Nombre de la cuenta:"); if (!nombre) return;
-        const saldo = parseFloat(prompt("Saldo inicial (puede ser 0):", "0")) || 0;
-        try { await api("/api/cuentas", { method: "POST", body: JSON.stringify({ nombre, saldo_inicial: saldo }) }); await cargarCuentas(); }
-        catch (e) { alert(e.message); }
-      };
+      n.textContent = "+ Tarjeta o cuenta";
+      n.onclick = () => abrirConfig("cuentas");
       cont.append(n);
 
       const tj = $("tarjetas"); tj.innerHTML = "";
@@ -144,9 +263,14 @@
         tj.append(b);
       }
 
-      const sel = $("cuenta"), actual = sel.value; sel.innerHTML = "";
-      for (const c of state.cuentas) { const o = document.createElement("option"); o.value = c.id; o.textContent = etiqueta(c); sel.append(o); }
-      if (actual) sel.value = actual;
+      const sel = $("cuenta"), actual = sel.value || recordado("cuenta"); sel.innerHTML = "";
+      for (const [titulo, tipo] of [["Tarjetas", "tarjeta"], ["Cuentas", "cuenta"]]) {
+        const g = document.createElement("optgroup"); g.label = titulo;
+        for (const c of state.cuentas.filter(c => c.tipo === tipo)) { const o = document.createElement("option"); o.value = c.id; o.textContent = etiqueta(c); g.append(o); }
+        sel.append(g);
+      }
+      if (actual && [...sel.options].some(o => o.value === String(actual))) sel.value = actual;
+      pintarMedio();
     }
 
     async function cargarCuentas() { state.cuentas = await api("/api/cuentas?mes=" + state.mes); pintarCuentas(); }
@@ -186,35 +310,61 @@
       for (const m of movs) {
         const li = document.createElement("li");
         const p = document.createElement("span"); p.className = "punto " + m.tipo;
-        const d = document.createElement("div"); d.textContent = m.descripcion;
+        const d = document.createElement("div"); d.textContent = m.comercio || m.descripcion;
+        if (m.lugar) { const l = document.createElement("span"); l.className = "lugar"; l.textContent = m.lugar; d.append(" ", l); }
         const s = document.createElement("small");
         s.append(m.fecha + " · ");
         const sel = document.createElement("select"); sel.className = "mini"; sel.setAttribute("aria-label", "Categoría");
-        for (const c of state.categorias.filter(c => c.tipo === m.tipo)) {
+        for (const c of state.categorias.filter(c => c.tipo === m.tipo && (!c.oculta || c.id === m.categoria_id))) {
           const o = document.createElement("option"); o.value = c.id; o.textContent = c.nombre; sel.append(o);
         }
         sel.value = m.categoria_id;
         sel.onchange = async () => {
-          try { await api("/api/movimientos/" + m.id + "/categoria", { method: "PUT", body: JSON.stringify({ categoria_id: +sel.value }) }); cargarResumen(); }
+          try { await api("/api/movimientos/" + m.id, { method: "PUT", body: JSON.stringify({ categoria_id: +sel.value }) }); cargarResumen(); cargarSugerencias(); }
           catch (e) { alert(e.message); }
         };
-        s.append(sel, " · " + m.cuenta);
+        s.append(sel, " · " + m.cuenta + (MEDIOS[m.medio] && MEDIOS[m.medio] !== m.cuenta ? " · " + MEDIOS[m.medio] : ""));
         if (m.origen === "apple-pay") { const bd = document.createElement("span"); bd.className = "badge"; bd.textContent = "Apple Pay"; s.append(" ", bd); }
         d.append(s);
         const a = document.createElement("span"); a.className = "cantidad " + m.tipo;
         a.textContent = (m.tipo === "gasto" ? "−" : "+") + fmt(m.monto);
+        const acc = document.createElement("span"); acc.className = "acc";
+        if (m.tipo === "gasto") {
+          const e = document.createElement("button"); e.textContent = "✎"; e.title = "Corregir comercio o lugar"; e.setAttribute("aria-label", "Corregir comercio o lugar");
+          e.onclick = () => abrirEdicion(m);
+          acc.append(e);
+        }
         const x = document.createElement("button"); x.textContent = "×"; x.title = "Eliminar"; x.setAttribute("aria-label", "Eliminar movimiento");
         x.onclick = async () => {
-          if (!confirm("¿Eliminar \"" + m.descripcion + "\"?")) return;
+          if (!confirm("¿Eliminar \"" + (m.comercio || m.descripcion) + "\"?")) return;
           await api("/api/movimientos/" + m.id, { method: "DELETE" }); refrescar();
         };
-        li.append(p, d, a, x); ul.append(li);
+        acc.append(x);
+        li.append(p, d, a, acc); ul.append(li);
       }
     }
 
+    let editando = null;
+    function abrirEdicion(m) {
+      editando = m;
+      $("dlg-com").value = m.comercio || m.descripcion; $("dlg-lug").value = m.lugar || "";
+      const ap = m.origen === "apple-pay";
+      $("dlg-orig").textContent = ap ? "Texto recibido: " + m.descripcion : "";
+      $("dlg-nota").textContent = ap ? "La app recordará esta corrección para las próximas compras con el mismo texto." : "";
+      $("dlg").showModal();
+    }
+    $("dlg-x").onclick = () => $("dlg").close();
+    $("dlg-f").addEventListener("submit", async e => {
+      e.preventDefault();
+      try {
+        await api("/api/movimientos/" + editando.id, { method: "PUT", body: JSON.stringify({ comercio: $("dlg-com").value, lugar: $("dlg-lug").value }) });
+        $("dlg").close(); refrescar();
+      } catch (err) { $("dlg-nota").textContent = err.message; }
+    });
+
     async function refrescar() {
       $("mes-txt").textContent = nombreMes(state.mes);
-      try { await Promise.all([cargarCuentas(), cargarResumen(), cargarMovimientos()]); }
+      try { await Promise.all([cargarCuentas(), cargarResumen(), cargarMovimientos(), cargarSugerencias()]); }
       catch (e) { $("veredicto").textContent = "Sin conexión con el servidor."; }
     }
 
@@ -223,14 +373,29 @@
     $("t-gasto").onclick = () => { state.tipo = "gasto"; pintarTipo(); };
     $("t-ingreso").onclick = () => { state.tipo = "ingreso"; pintarTipo(); };
 
+    $("cuenta").onchange = () => { delete $("medio").dataset.tocado; pintarMedio(); };
+    $("medio").onchange = () => { $("medio").dataset.tocado = "1"; };
+    // Al elegir un comercio conocido se rellenan su categoría y su lugar habituales.
+    $("desc").addEventListener("input", () => {
+      if (state.tipo !== "gasto") return;
+      const v = $("desc").value.trim().toLowerCase();
+      const c = state.sug.comercios.find(c => c.nombre.toLowerCase() === v);
+      if (!c) return;
+      if ([...$("cat").options].some(o => +o.value === c.categoria_id)) $("cat").value = c.categoria_id;
+      if (c.lugar && !$("lugar").value) $("lugar").value = c.lugar;
+    });
+
     $("f").addEventListener("submit", async e => {
       e.preventDefault();
       const msg = $("msg"); msg.className = "msg"; msg.textContent = "";
       try {
         await api("/api/movimientos", { method: "POST", body: JSON.stringify({
           tipo: state.tipo, monto: parseFloat($("monto").value), descripcion: $("desc").value,
+          comercio: state.tipo === "gasto" ? $("desc").value : "", lugar: state.tipo === "gasto" ? $("lugar").value : "",
+          medio: $("wrap-medio").hidden ? "" : $("medio").value,
           fecha: $("fecha").value, cuenta_id: +$("cuenta").value, categoria_id: +$("cat").value }) });
-        const f = $("fecha").value; $("monto").value = ""; $("desc").value = "";
+        recordar("cuenta", $("cuenta").value);
+        const f = $("fecha").value; $("monto").value = ""; $("desc").value = ""; $("lugar").value = "";
         msg.className = "msg ok"; msg.textContent = "Guardado ✓";
         if (f.slice(0, 7) !== state.mes) state.mes = f.slice(0, 7);
         refrescar(); $("monto").focus();
@@ -238,14 +403,131 @@
     });
 
     // Las compras de Apple Pay llegan solas: se refresca cada 30 s y al volver a la pestaña.
-    setInterval(() => { if (!document.hidden && document.activeElement.tagName !== "SELECT") refrescar(); }, 30000);
+    setInterval(() => { if (!document.hidden && document.activeElement.tagName !== "SELECT" && !$("dlg").open && !$("cfg").open) refrescar(); }, 30000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) refrescar(); });
+
+    // ---------- Configuración ----------
+    const cfg = { datos: { moneda: "Q", token: "", configurado: true }, cuentas: [], palabras: [] };
+    const cfgMsg = (t, ok) => { const m = $("cfg-msg"); m.className = "msg" + (ok ? " ok" : ""); m.textContent = t || ""; };
+    // intenta una acción de configuración y muestra el error (o el aviso de éxito) en el diálogo
+    async function cfgHacer(fn, exito) {
+      try { await fn(); cfgMsg(exito || "Guardado ✓", true); await cargarConfig(); return true; }
+      catch (e) { cfgMsg(e.message); await cargarConfig().catch(() => {}); return false; }
+    }
+    const el = (tag, props, ...hijos) => { const e = Object.assign(document.createElement(tag), props || {}); e.append(...hijos); return e; };
+
+    function verTab(nombre) {
+      for (const b of document.querySelectorAll("#cfg .tabs button")) b.setAttribute("aria-selected", b.dataset.tab === nombre);
+      for (const s of document.querySelectorAll("#cfg [data-panel]")) s.hidden = s.dataset.panel !== nombre;
+    }
+    async function abrirConfig(tab) {
+      cfgMsg(""); verTab(tab || "general");
+      await cargarConfig();
+      if (!$("cfg").open) $("cfg").showModal();
+    }
+
+    async function cargarConfig() {
+      [cfg.datos, cfg.cuentas, cfg.palabras, state.categorias] = await Promise.all([
+        api("/api/config"), api("/api/cuentas?todas=1&mes=" + state.mes), api("/api/palabras"), api("/api/categorias")]);
+      M = cfg.datos.moneda || "Q";
+      $("cfg-hola").hidden = cfg.datos.configurado;
+      if (document.activeElement !== $("c-moneda")) $("c-moneda").value = M;
+      $("c-url").value = location.origin + "/api/apple-pay";
+      $("c-token").value = cfg.datos.token;
+      pintarCfgCuentas(); pintarCfgCategorias(); pintarCfgPalabras();
+    }
+
+    function pintarCfgCuentas() {
+      const cont = $("c-cuentas"); cont.innerHTML = "";
+      const gastos = state.categorias.filter(c => c.tipo === "gasto");
+      for (const c of cfg.cuentas) {
+        const put = cuerpo => cfgHacer(() => api("/api/cuentas/" + c.id, { method: "PUT", body: JSON.stringify(cuerpo) }));
+        const nombre = el("input", { value: c.nombre, maxLength: 60, ariaLabel: "Nombre" });
+        nombre.onchange = () => put({ nombre: nombre.value });
+        const fila = el("div", { className: "fila-cfg" + (c.archivada ? " apagada" : "") },
+          el("span", { className: "tipo-" + c.tipo }, c.tipo === "tarjeta" ? "Tarjeta" : "Cuenta"), nombre);
+        if (c.tipo === "tarjeta") {
+          const u4 = el("input", { value: c.ultimos4, maxLength: 4, placeholder: "Últimos 4", inputMode: "numeric", ariaLabel: "Últimos 4 dígitos", className: "corto" });
+          u4.onchange = () => put({ ultimos4: u4.value });
+          const def = el("select", { ariaLabel: "Categoría por defecto", title: "Categoría que reciben sus compras cuando el comercio no da ninguna pista" },
+            el("option", { value: 0 }, "Sin categoría por defecto"), ...gastos.map(g => el("option", { value: g.id }, "Por defecto: " + g.nombre)));
+          def.value = c.categoria_defecto_id;
+          def.onchange = () => put({ categoria_defecto_id: +def.value });
+          fila.append(u4, def);
+        }
+        const arch = el("button", { type: "button", className: "sec" }, c.archivada ? "Restaurar" : "Archivar");
+        arch.onclick = () => put({ archivada: !c.archivada });
+        const del = el("button", { type: "button", className: "sec", title: "Eliminar", ariaLabel: "Eliminar " + c.nombre }, "×");
+        del.onclick = () => { if (confirm("¿Eliminar \"" + c.nombre + "\"?")) cfgHacer(() => api("/api/cuentas/" + c.id, { method: "DELETE" }), "Eliminada ✓"); };
+        fila.append(arch, del); cont.append(fila);
+      }
+    }
+
+    function pintarCfgCategorias() {
+      for (const tipo of ["gasto", "ingreso"]) {
+        const cont = $("c-cat-" + tipo); cont.innerHTML = "";
+        for (const c of state.categorias.filter(c => c.tipo === tipo)) {
+          const put = cuerpo => cfgHacer(() => api("/api/categorias/" + c.id, { method: "PUT", body: JSON.stringify(cuerpo) }));
+          const nombre = el("input", { value: c.nombre, maxLength: 40, ariaLabel: "Nombre" });
+          nombre.onchange = () => put({ nombre: nombre.value });
+          const oc = el("button", { type: "button", className: "sec" }, c.oculta ? "Mostrar" : "Ocultar");
+          oc.onclick = () => put({ oculta: !c.oculta });
+          const del = el("button", { type: "button", className: "sec", title: "Eliminar", ariaLabel: "Eliminar " + c.nombre }, "×");
+          del.onclick = () => { if (confirm("¿Eliminar la categoría \"" + c.nombre + "\"?")) cfgHacer(() => api("/api/categorias/" + c.id, { method: "DELETE" }), "Eliminada ✓"); };
+          cont.append(el("div", { className: "fila-cfg" + (c.oculta ? " apagada" : "") }, nombre, oc, del));
+        }
+      }
+      const sel = $("np-cat"), actual = sel.value; sel.innerHTML = "";
+      for (const c of state.categorias.filter(c => c.tipo === "gasto")) sel.append(el("option", { value: c.id }, c.nombre));
+      if (actual) sel.value = actual;
+    }
+
+    function pintarCfgPalabras() {
+      const cont = $("c-palabras"); cont.innerHTML = "";
+      const grupos = new Map();
+      for (const p of cfg.palabras) { if (!grupos.has(p.categoria)) grupos.set(p.categoria, []); grupos.get(p.categoria).push(p); }
+      if (!grupos.size) cont.append(el("p", { className: "vacio" }, "Todavía no hay reglas."));
+      for (const [cat, ps] of grupos) {
+        const fila = el("div", { className: "palabras" });
+        for (const p of ps) {
+          const x = el("button", { type: "button", title: "Quitar", ariaLabel: "Quitar " + p.palabra }, "×");
+          x.onclick = () => cfgHacer(() => api("/api/palabras/" + p.id, { method: "DELETE" }), "Regla eliminada ✓");
+          fila.append(el("span", { className: "chip-p" }, p.palabra, x));
+        }
+        cont.append(el("h3", {}, cat), fila);
+      }
+    }
+
+    $("abrir-cfg").onclick = () => abrirConfig("general");
+    $("cfg-x").onclick = () => $("cfg").close();
+    $("cfg").addEventListener("close", () => { pintarTipo(); refrescar(); });
+    for (const b of document.querySelectorAll("#cfg .tabs button")) b.onclick = () => { cfgMsg(""); verTab(b.dataset.tab); };
+    $("cfg-listo").onclick = async () => { if (await cfgHacer(() => api("/api/config", { method: "PUT", body: JSON.stringify({ configurado: true }) }))) $("cfg").close(); };
+    $("f-moneda").addEventListener("submit", e => { e.preventDefault(); const v = $("c-moneda").value; $("c-moneda").blur();
+      cfgHacer(() => api("/api/config", { method: "PUT", body: JSON.stringify({ moneda: v }) })); });
+    $("c-copiar").onclick = async () => { try { await navigator.clipboard.writeText($("c-token").value); cfgMsg("Clave copiada ✓", true); } catch (e) { $("c-token").select(); cfgMsg("Selecciónala y cópiala manualmente."); } };
+    $("c-regen").onclick = () => { if (confirm("La clave actual dejará de funcionar y tendrás que actualizar el Atajo. ¿Regenerar?")) cfgHacer(() => api("/api/config/token", { method: "POST" }), "Clave nueva generada ✓"); };
+    const ajustarAlta = () => { const tj = $("nc-tipo").value === "tarjeta"; $("nc-u4").hidden = !tj; $("nc-saldo").hidden = tj;
+      $("nc-nombre").placeholder = tj ? "Nombre (como aparece en Wallet)" : "Nombre de la cuenta"; };
+    $("nc-tipo").onchange = ajustarAlta;
+    $("f-cuenta").addEventListener("submit", async e => { e.preventDefault(); const tj = $("nc-tipo").value === "tarjeta";
+      const ok = await cfgHacer(() => api("/api/cuentas", { method: "POST", body: JSON.stringify({ nombre: $("nc-nombre").value, tipo: $("nc-tipo").value,
+        ultimos4: tj ? $("nc-u4").value : "", saldo_inicial: tj ? 0 : parseFloat($("nc-saldo").value) || 0 }) }), "Agregada ✓");
+      if (ok) { $("nc-nombre").value = ""; $("nc-u4").value = ""; $("nc-saldo").value = ""; $("nc-nombre").focus(); } });
+    $("f-cat").addEventListener("submit", async e => { e.preventDefault();
+      if (await cfgHacer(() => api("/api/categorias", { method: "POST", body: JSON.stringify({ nombre: $("ncat-nombre").value, tipo: $("ncat-tipo").value }) }), "Agregada ✓")) $("ncat-nombre").value = ""; });
+    $("f-palabra").addEventListener("submit", async e => { e.preventDefault();
+      if (await cfgHacer(() => api("/api/palabras", { method: "POST", body: JSON.stringify({ palabra: $("np-palabra").value, categoria_id: +$("np-cat").value }) }), "Regla agregada ✓")) $("np-palabra").value = ""; });
 
     (async () => {
       $("fecha").value = hoy();
-      state.categorias = await api("/api/categorias").catch(() => []);
+      try {
+        [cfg.datos, state.categorias] = await Promise.all([api("/api/config"), api("/api/categorias")]);
+        M = cfg.datos.moneda || "Q";
+      } catch (e) {}
       pintarTipo();
-      refrescar();
+      await refrescar();
+      if (!cfg.datos.configurado) abrirConfig("general"); // primera vez: arranque guiado
     })();
   </script>
 </body>
