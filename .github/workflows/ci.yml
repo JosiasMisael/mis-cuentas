@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    name: Formato, análisis y pruebas
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Formato (gofmt)
+        run: |
+          sin_formato=$(gofmt -l .)
+          if [ -n "$sin_formato" ]; then
+            echo "Archivos sin formato:"; echo "$sin_formato"; exit 1
+          fi
+      - name: Dependencias al día (go mod tidy)
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+      - name: Análisis estático (go vet)
+        run: go vet ./...
+      - name: Pruebas
+        run: go test ./...
+
+  imagen:
+    name: Imagen de Docker
+    runs-on: ubuntu-latest
+    needs: pruebas
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construir (sin publicar)
+        run: docker build -t cuentas:ci .
