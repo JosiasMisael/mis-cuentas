@@ -386,6 +386,20 @@ func (s *Store) asegurarTarjetas(tarjetas []TarjetaConfig) error {
 
 func (s *Store) Cerrar() error { return s.db.Close() }
 
+// enTx ejecuta f dentro de una transacción: si f devuelve error se deshace todo, y si no, se confirma.
+// Con una sola conexión, dentro de f hay que usar solo tx (no s.db), o la consulta se queda esperando.
+func (s *Store) enTx(f func(tx *sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // tras Commit no hace nada
+	if err := f(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) sembrar() error {
 	var n int
 	if err := s.db.QueryRow("SELECT COUNT(*) FROM categorias WHERE usuario_id = ?", s.uid).Scan(&n); err != nil || n > 0 {
@@ -686,21 +700,23 @@ func (s *Store) EditarMovimiento(id int64, e Edicion) error {
 	if e.Lugar != nil {
 		lugar = strings.TrimSpace(*e.Lugar)
 	}
-	if _, err := s.db.Exec("UPDATE movimientos SET categoria_id=?, comercio=?, lugar=? WHERE id=? AND usuario_id=?", catID, comercio, lugar, id, s.uid); err != nil {
-		return err
-	}
 	patron := normalizar(original)
-	if patron == "" {
-		return nil
-	}
-	if comercio == "" {
-		comercio = descripcion
-	}
-	_, err = s.db.Exec(`
-		INSERT INTO reglas_comercio(usuario_id, patron, comercio, lugar, categoria_id) VALUES(?,?,?,?,?)
-		ON CONFLICT(usuario_id, patron) DO UPDATE SET comercio=excluded.comercio, lugar=excluded.lugar, categoria_id=excluded.categoria_id`,
-		s.uid, patron, comercio, lugar, catID)
-	return err
+	return s.enTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE movimientos SET categoria_id=?, comercio=?, lugar=? WHERE id=? AND usuario_id=?", catID, comercio, lugar, id, s.uid); err != nil {
+			return err
+		}
+		if patron == "" {
+			return nil
+		}
+		if comercio == "" {
+			comercio = descripcion
+		}
+		_, err := tx.Exec(`
+			INSERT INTO reglas_comercio(usuario_id, patron, comercio, lugar, categoria_id) VALUES(?,?,?,?,?)
+			ON CONFLICT(usuario_id, patron) DO UPDATE SET comercio=excluded.comercio, lugar=excluded.lugar, categoria_id=excluded.categoria_id`,
+			s.uid, patron, comercio, lugar, catID)
+		return err
+	})
 }
 
 // Sugerencias devuelve los comercios y lugares ya usados, para autocompletar.

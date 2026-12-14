@@ -176,7 +176,19 @@ func (s *Store) RegistrarCompraDe(origen string, c Compra) (res ResultadoApplePa
 		}
 	}
 	res, err = s.registrar(origen, c)
+	if err != nil && c.Ref != "" && esUnica(err) {
+		// Otra petición idéntica se registró entre la consulta y el insert: no es un fallo, es un duplicado.
+		var id int64
+		if errQ := s.db.QueryRow("SELECT id FROM movimientos WHERE usuario_id = ? AND origen = ? AND origen_ref = ?", s.uid, origen, c.Ref).Scan(&id); errQ == nil {
+			return ResultadoApplePay{ID: id}, true, nil
+		}
+	}
 	return res, false, err
+}
+
+// esUnica indica si el error es la violación de una restricción única de SQLite.
+func esUnica(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
 func (s *Store) registrar(origen string, c Compra) (ResultadoApplePay, error) {
