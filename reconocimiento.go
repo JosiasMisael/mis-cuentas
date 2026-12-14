@@ -1,8 +1,6 @@
 package main
 
 import (
-	"database/sql"
-	"errors"
 	"fmt"
 )
 
@@ -65,17 +63,12 @@ func (s *Store) pasoReglaGuardada(texto string, _ Cuenta, c *Clasificacion) erro
 	if texto == "" {
 		return nil
 	}
-	var comercio, lugar string
-	var catID int64
-	err := s.db.QueryRow("SELECT comercio, lugar, categoria_id FROM reglas_comercio WHERE usuario_id = ? AND patron = ?", s.uid, normalizar(texto)).Scan(&comercio, &lugar, &catID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
+	g, ok, err := s.reglas().Buscar(normalizar(texto))
+	if err != nil || !ok {
 		return err
 	}
-	c.Comercio, c.Lugar, c.porRegla = comercio, lugar, true
-	return s.fijarCategoria(c, catID)
+	c.Comercio, c.Lugar, c.porRegla = g.Comercio, g.Lugar, true
+	return s.fijarCategoria(c, g.CategoriaID)
 }
 
 // pasoComercioConocido busca, dentro del texto, un comercio o lugar ya usado en movimientos anteriores.

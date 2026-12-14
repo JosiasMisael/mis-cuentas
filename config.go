@@ -260,8 +260,8 @@ func (s *Store) EditarCuenta(id int64, e EdicionCuenta) error {
 
 // EliminarCuenta borra una cuenta o tarjeta que nunca se usó; si tiene movimientos hay que archivarla.
 func (s *Store) EliminarCuenta(id int64) error {
-	var n int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM movimientos WHERE cuenta_id = ? AND usuario_id = ?", id, s.uid).Scan(&n); err != nil {
+	n, err := s.movimientos().ContarDeCuenta(id)
+	if err != nil {
 		return err
 	}
 	if n > 0 {

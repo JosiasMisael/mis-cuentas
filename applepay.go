@@ -1,9 +1,7 @@
 package main
 
 import (
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"regexp"
 	"strconv"
 	"strings"
@@ -131,20 +129,16 @@ func (s *Store) RegistrarCompra(textoComercio string, monto float64, tarjetaTxt,
 // y ya se registró con ese mismo origen y Ref, no se duplica: devuelve la existente y duplicada=true.
 func (s *Store) RegistrarCompraDe(origen string, c Compra) (res ResultadoApplePay, duplicada bool, err error) {
 	if c.Ref != "" {
-		var id int64
-		err := s.db.QueryRow("SELECT id FROM movimientos WHERE usuario_id = ? AND origen = ? AND origen_ref = ?", s.uid, origen, c.Ref).Scan(&id)
-		if err == nil {
-			return ResultadoApplePay{ID: id}, true, nil
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		if id, ok, err := s.movimientos().IDPorReferencia(origen, c.Ref); err != nil {
 			return ResultadoApplePay{}, false, err
+		} else if ok {
+			return ResultadoApplePay{ID: id}, true, nil
 		}
 	}
 	res, err = s.registrar(origen, c)
 	if err != nil && c.Ref != "" && esUnica(err) {
 		// Otra petición idéntica se registró entre la consulta y el insert: no es un fallo, es un duplicado.
-		var id int64
-		if errQ := s.db.QueryRow("SELECT id FROM movimientos WHERE usuario_id = ? AND origen = ? AND origen_ref = ?", s.uid, origen, c.Ref).Scan(&id); errQ == nil {
+		if id, ok, errQ := s.movimientos().IDPorReferencia(origen, c.Ref); errQ == nil && ok {
 			return ResultadoApplePay{ID: id}, true, nil
 		}
 	}
@@ -191,13 +185,13 @@ func (s *Store) registrar(origen string, c Compra) (ResultadoApplePay, error) {
 	if descripcion == "" {
 		descripcion = comercio
 	}
-	res, err := s.db.Exec(
-		`INSERT INTO movimientos(usuario_id,tipo,monto,descripcion,fecha,cuenta_id,categoria_id,origen,origen_ref,comercio,lugar,medio,texto_original)
-		 VALUES(?,'gasto',?,?,?,?,?,?,?,?,?,'tarjeta',?)`,
-		s.uid, aCentavos(monto), descripcion, fecha, t.ID, catID, origen, c.Ref, comercio, lugar, original)
+	id, err := s.movimientos().Insertar(filaMovimiento{
+		Tipo: "gasto", Centavos: aCentavos(monto), Descripcion: descripcion, Fecha: fecha,
+		CuentaID: t.ID, CategoriaID: catID, Origen: origen, Ref: c.Ref,
+		Comercio: comercio, Lugar: lugar, Medio: "tarjeta", TextoOriginal: original,
+	})
 	if err != nil {
 		return ResultadoApplePay{}, err
 	}
-	id, _ := res.LastInsertId()
 	return ResultadoApplePay{ID: id, Tarjeta: t.Nombre, Categoria: nombreCat, Comercio: comercio, Lugar: lugar, Monto: monto}, nil
 }

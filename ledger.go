@@ -540,13 +540,10 @@ func (s *Store) AgregarMovimiento(n NuevoMovimiento) (int64, error) {
 	if !existe {
 		return 0, invalido("la categoría no existe o no corresponde al tipo %q", n.Tipo)
 	}
-	res, err := s.db.Exec(
-		"INSERT INTO movimientos(usuario_id,tipo,monto,descripcion,fecha,cuenta_id,categoria_id,comercio,lugar,medio) VALUES(?,?,?,?,?,?,?,?,?,?)",
-		s.uid, n.Tipo, aCentavos(n.Monto), n.Descripcion, n.Fecha, n.CuentaID, n.CategoriaID, n.Comercio, n.Lugar, medio)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+	return s.movimientos().Insertar(filaMovimiento{
+		Tipo: n.Tipo, Centavos: aCentavos(n.Monto), Descripcion: n.Descripcion, Fecha: n.Fecha,
+		CuentaID: n.CuentaID, CategoriaID: n.CategoriaID, Comercio: n.Comercio, Lugar: n.Lugar, Medio: medio,
+	})
 }
 
 // Movimientos lista los del mes (AAAA-MM), opcionalmente de una sola cuenta (cuentaID > 0).
@@ -554,40 +551,10 @@ func (s *Store) Movimientos(mes string, cuentaID int64) ([]Movimiento, error) {
 	if err := validarMes(mes); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(`
-		SELECT m.id, m.tipo, m.monto, m.descripcion, m.fecha, m.cuenta_id, c.nombre, m.categoria_id, g.nombre, m.origen, m.comercio, m.lugar, m.medio
-		FROM movimientos m
-		JOIN cuentas c ON c.id = m.cuenta_id
-		JOIN categorias g ON g.id = m.categoria_id
-		WHERE m.usuario_id = ? AND substr(m.fecha,1,7) = ? AND (? = 0 OR m.cuenta_id = ?)
-		ORDER BY m.fecha DESC, m.id DESC`, s.uid, mes, cuentaID, cuentaID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Movimiento{}
-	for rows.Next() {
-		var m Movimiento
-		var monto int64
-		if err := rows.Scan(&m.ID, &m.Tipo, &monto, &m.Descripcion, &m.Fecha, &m.CuentaID, &m.Cuenta, &m.CategoriaID, &m.Categoria, &m.Origen, &m.Comercio, &m.Lugar, &m.Medio); err != nil {
-			return nil, err
-		}
-		m.Monto = deCentavos(monto)
-		out = append(out, m)
-	}
-	return out, rows.Err()
+	return s.movimientos().Listar(mes, cuentaID)
 }
 
-func (s *Store) EliminarMovimiento(id int64) error {
-	res, err := s.db.Exec("DELETE FROM movimientos WHERE id=? AND usuario_id=?", id, s.uid)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoExiste
-	}
-	return nil
-}
+func (s *Store) EliminarMovimiento(id int64) error { return s.movimientos().Eliminar(id) }
 
 func validarMes(mes string) error {
 	if _, err := time.Parse("2006-01", mes); err != nil {
@@ -600,27 +567,17 @@ func (s *Store) Resumen(mes string) (Resumen, error) {
 	if err := validarMes(mes); err != nil {
 		return Resumen{}, err
 	}
-	r := Resumen{Mes: mes, PorCategoria: []GastoCategoria{}}
-	var ing, gas int64
-	err := s.db.QueryRow(`
-		SELECT COALESCE(SUM(CASE WHEN tipo='ingreso' THEN monto END),0),
-		       COALESCE(SUM(CASE WHEN tipo='gasto' THEN monto END),0)
-		FROM movimientos WHERE usuario_id = ? AND substr(fecha,1,7) = ?`, s.uid, mes).Scan(&ing, &gas)
+	m := s.movimientos()
+	r := Resumen{Mes: mes}
+	ing, gas, err := m.TotalesDelMes(mes)
 	if err != nil {
 		return r, err
 	}
-	var inicial, ingT, gasT, gasTarj int64
-	err = s.db.QueryRow(`
-		SELECT (SELECT COALESCE(SUM(saldo_inicial),0) FROM cuentas WHERE tipo = 'cuenta' AND usuario_id = ?),
-		       COALESCE(SUM(CASE WHEN c.tipo = 'cuenta' AND m.tipo = 'ingreso' THEN m.monto END),0),
-		       COALESCE(SUM(CASE WHEN c.tipo = 'cuenta' AND m.tipo = 'gasto' THEN m.monto END),0)
-		FROM movimientos m JOIN cuentas c ON c.id = m.cuenta_id WHERE m.usuario_id = ?`, s.uid, s.uid).Scan(&inicial, &ingT, &gasT)
+	inicial, ingT, gasT, err := m.AcumuladoDeCuentas()
 	if err != nil {
 		return r, err
 	}
-	err = s.db.QueryRow(`
-		SELECT COALESCE(SUM(m.monto),0) FROM movimientos m JOIN cuentas c ON c.id = m.cuenta_id
-		WHERE m.usuario_id = ? AND c.tipo = 'tarjeta' AND m.tipo = 'gasto' AND substr(m.fecha,1,7) = ?`, s.uid, mes).Scan(&gasTarj)
+	gasTarj, err := m.GastoEnTarjetas(mes)
 	if err != nil {
 		return r, err
 	}
@@ -628,26 +585,8 @@ func (s *Store) Resumen(mes string) (Resumen, error) {
 	r.Ingresos, r.Gastos = deCentavos(ing), deCentavos(gas)
 	r.SaldoMes = deCentavos(ing - gas)
 	r.SaldoTotal = deCentavos(inicial + ingT - gasT)
-
-	rows, err := s.db.Query(`
-		SELECT g.nombre, SUM(m.monto) FROM movimientos m
-		JOIN categorias g ON g.id = m.categoria_id
-		WHERE m.usuario_id = ? AND m.tipo='gasto' AND substr(m.fecha,1,7) = ?
-		GROUP BY g.id ORDER BY SUM(m.monto) DESC`, s.uid, mes)
-	if err != nil {
-		return r, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var gc GastoCategoria
-		var t int64
-		if err := rows.Scan(&gc.Categoria, &t); err != nil {
-			return r, err
-		}
-		gc.Total = deCentavos(t)
-		r.PorCategoria = append(r.PorCategoria, gc)
-	}
-	return r, rows.Err()
+	r.PorCategoria, err = m.GastoPorCategoria(mes)
+	return r, err
 }
 
 // CambiarCategoria reasigna la categoría de un movimiento (debe ser del mismo tipo).
@@ -658,16 +597,11 @@ func (s *Store) CambiarCategoria(id, categoriaID int64) error {
 // EditarMovimiento corrige categoría, comercio o lugar. Si el movimiento llegó por Apple Pay,
 // la corrección se guarda como regla y se aplica sola a las próximas compras con el mismo texto.
 func (s *Store) EditarMovimiento(id int64, e Edicion) error {
-	var tipo, comercio, lugar, original, descripcion string
-	var catID int64
-	err := s.db.QueryRow("SELECT tipo, categoria_id, comercio, lugar, texto_original, descripcion FROM movimientos WHERE id=? AND usuario_id=?", id, s.uid).
-		Scan(&tipo, &catID, &comercio, &lugar, &original, &descripcion)
+	d, err := s.movimientos().Editables(id)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNoExiste
-		}
 		return err
 	}
+	tipo, catID, comercio, lugar := d.Tipo, d.CategoriaID, d.Comercio, d.Lugar
 	if e.CategoriaID != nil {
 		_, tipoCat, _, err := s.categorias().Obtener(*e.CategoriaID)
 		if errors.Is(err, ErrNoExiste) {
@@ -690,59 +624,29 @@ func (s *Store) EditarMovimiento(id int64, e Edicion) error {
 	if e.Lugar != nil {
 		lugar = strings.TrimSpace(*e.Lugar)
 	}
-	patron := normalizar(original)
+	patron := normalizar(d.TextoOriginal)
+	// La corrección y la regla que la recuerda se guardan juntas o no se guarda ninguna.
 	return s.enTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec("UPDATE movimientos SET categoria_id=?, comercio=?, lugar=? WHERE id=? AND usuario_id=?", catID, comercio, lugar, id, s.uid); err != nil {
+		if err := (repoMovimientos{q: tx, uid: s.uid}).Reclasificar(id, catID, comercio, lugar); err != nil {
 			return err
 		}
 		if patron == "" {
 			return nil
 		}
 		if comercio == "" {
-			comercio = descripcion
+			comercio = d.Descripcion
 		}
-		_, err := tx.Exec(`
-			INSERT INTO reglas_comercio(usuario_id, patron, comercio, lugar, categoria_id) VALUES(?,?,?,?,?)
-			ON CONFLICT(usuario_id, patron) DO UPDATE SET comercio=excluded.comercio, lugar=excluded.lugar, categoria_id=excluded.categoria_id`,
-			s.uid, patron, comercio, lugar, catID)
-		return err
+		return repoReglas{q: tx, uid: s.uid}.Guardar(patron, regla{Comercio: comercio, Lugar: lugar, CategoriaID: catID})
 	})
 }
 
 // Sugerencias devuelve los comercios y lugares ya usados, para autocompletar.
 func (s *Store) Sugerencias() (Sugerencias, error) {
 	out := Sugerencias{Comercios: []ComercioConocido{}, Lugares: []string{}}
-	rows, err := s.db.Query(`
-		SELECT m.comercio, m.categoria_id, m.lugar FROM movimientos m
-		WHERE m.usuario_id = ? AND m.tipo = 'gasto' AND m.comercio != ''
-		  AND m.id = (SELECT MAX(x.id) FROM movimientos x WHERE x.usuario_id = m.usuario_id AND x.tipo = 'gasto' AND x.comercio = m.comercio)
-		ORDER BY m.comercio COLLATE NOCASE`, s.uid)
-	if err != nil {
+	var err error
+	if out.Comercios, err = s.movimientos().ComerciosConocidos(); err != nil {
 		return out, err
 	}
-	for rows.Next() {
-		var c ComercioConocido
-		if err := rows.Scan(&c.Nombre, &c.CategoriaID, &c.Lugar); err != nil {
-			_ = rows.Close()
-			return out, err
-		}
-		out.Comercios = append(out.Comercios, c)
-	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
-		return out, err
-	}
-	rows, err = s.db.Query("SELECT DISTINCT lugar FROM movimientos WHERE usuario_id = ? AND lugar != '' ORDER BY lugar COLLATE NOCASE", s.uid)
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var l string
-		if err := rows.Scan(&l); err != nil {
-			return out, err
-		}
-		out.Lugares = append(out.Lugares, l)
-	}
-	return out, rows.Err()
+	out.Lugares, err = s.movimientos().LugaresConocidos()
+	return out, err
 }
