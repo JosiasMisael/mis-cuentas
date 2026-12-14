@@ -192,12 +192,16 @@ func (s *Store) registrar(origen string, c Compra) (ResultadoApplePay, error) {
 	for rows.Next() {
 		var c Cuenta
 		if err := rows.Scan(&c.ID, &c.Nombre, &c.Tipo, &c.Ultimos4, &c.CategoriaDefectoID); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return ResultadoApplePay{}, err
 		}
 		tarjetas = append(tarjetas, c)
 	}
-	rows.Close()
+	errIter := rows.Err()
+	_ = rows.Close()
+	if errIter != nil {
+		return ResultadoApplePay{}, errIter
+	}
 
 	t, ok := elegirTarjeta(tarjetaTxt, tarjetas)
 	if !ok {

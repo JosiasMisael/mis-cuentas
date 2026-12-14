@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/csv"
@@ -12,9 +13,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -204,11 +207,14 @@ func nuevoServidor(s *Store) http.Handler {
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="movimientos-%s.csv"`, mes))
 		cw := csv.NewWriter(w)
-		cw.Write([]string{"fecha", "tipo", "categoria", "comercio", "lugar", "cuenta", "medio", "origen", "descripcion", "monto"})
+		_ = cw.Write([]string{"fecha", "tipo", "categoria", "comercio", "lugar", "cuenta", "medio", "origen", "descripcion", "monto"})
 		for _, m := range movs {
-			cw.Write([]string{m.Fecha, m.Tipo, m.Categoria, m.Comercio, m.Lugar, m.Cuenta, m.Medio, m.Origen, m.Descripcion, strconv.FormatFloat(m.Monto, 'f', 2, 64)})
+			_ = cw.Write([]string{m.Fecha, m.Tipo, m.Categoria, m.Comercio, m.Lugar, m.Cuenta, m.Medio, m.Origen, m.Descripcion, strconv.FormatFloat(m.Monto, 'f', 2, 64)})
 		}
 		cw.Flush()
+		if err := cw.Error(); err != nil { // los errores de escritura de csv se acumulan y salen aquí
+			log.Println("error al escribir el CSV:", err)
+		}
 	})
 
 	sub, _ := fs.Sub(web, "web")
@@ -278,40 +284,90 @@ func responder(w http.ResponseWriter, code int, v any, err error) {
 			code, err = http.StatusInternalServerError, errors.New("error interno")
 		}
 		w.WriteHeader(code)
-		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		escribirJSON(w, map[string]string{"error": err.Error()})
 		return
 	}
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(v)
+	escribirJSON(w, v)
+}
+
+// escribirJSON no puede devolver el error al cliente (la cabecera ya salió); lo deja en el registro.
+func escribirJSON(w http.ResponseWriter, v any) {
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Println("error al escribir la respuesta:", err)
+	}
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// run arranca la aplicación y devuelve al terminar, para que los defer (cerrar la base) sí se ejecuten.
+func run() error {
 	ruta := os.Getenv("DB_PATH")
 	if ruta == "" {
 		ruta = "data/cuentas.db"
 	}
-	if err := os.MkdirAll(filepath.Dir(ruta), 0o755); err != nil {
-		log.Fatal(err)
+	if err := os.MkdirAll(filepath.Dir(ruta), 0o750); err != nil { //nolint:gosec // DB_PATH la define el operador, no el usuario de la web
+		return err
 	}
 	tarjetas, err := cargarTarjetas(os.Getenv("TARJETAS_FILE"))
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	s, err := Abrir(ruta, tarjetas)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
-	defer s.Cerrar()
+	defer func() {
+		if err := s.Cerrar(); err != nil {
+			log.Println("error al cerrar la base de datos:", err)
+		}
+	}()
 
 	puerto := os.Getenv("PORT")
 	if puerto == "" {
 		puerto = "8080"
 	}
 	if err := s.PrepararToken(os.Getenv("API_TOKEN")); err != nil {
-		log.Fatal(err)
+		return err
 	}
-	log.Println("Escuchando en http://localhost:" + puerto + " (base de datos: " + ruta + ")")
-	log.Fatal(http.ListenAndServe(":"+puerto, nuevoServidor(s)))
+	srv := nuevoServidorHTTP(":"+puerto, nuevoServidor(s))
+	log.Printf("Escuchando en http://localhost%s (base de datos: %q)", srv.Addr, ruta) //nolint:gosec // valores de configuración del operador, citados con %q
+	ctx, parar := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer parar()
+	return servir(ctx, srv)
+}
+
+// nuevoServidorHTTP configura los tiempos máximos: sin ellos una conexión lenta o abandonada
+// ocuparía recursos indefinidamente.
+func nuevoServidorHTTP(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+}
+
+// servir atiende peticiones hasta que ctx se cancele (Ctrl+C o docker stop) y entonces termina
+// las que están en curso, con un máximo de 10 segundos, antes de devolver.
+func servir(ctx context.Context, srv *http.Server) error {
+	fallo := make(chan error, 1)
+	go func() { fallo <- srv.ListenAndServe() }()
+	select {
+	case err := <-fallo:
+		return err
+	case <-ctx.Done():
+	}
+	log.Println("Cerrando: se terminan las peticiones en curso…")
+	cierre, cancelar := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelar()
+	return srv.Shutdown(cierre)
 }
 
 // cargarTarjetas lee un archivo JSON opcional con tarjetas para importarlas la primera vez
@@ -320,7 +376,7 @@ func cargarTarjetas(ruta string) ([]TarjetaConfig, error) {
 	if ruta == "" {
 		ruta = "config/tarjetas.json"
 	}
-	b, err := os.ReadFile(ruta)
+	b, err := os.ReadFile(ruta) //nolint:gosec // la ruta la define el operador (variable TARJETAS_FILE), no el usuario de la web
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

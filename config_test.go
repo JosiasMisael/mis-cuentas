@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -106,7 +107,7 @@ func TestCuentasConfigurables(t *testing.T) {
 	if err := s.EliminarCuenta(sinUso.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EliminarCuenta(sinUso.ID); err != ErrNoExiste {
+	if err := s.EliminarCuenta(sinUso.ID); !errors.Is(err, ErrNoExiste) {
 		t.Fatalf("se esperaba ErrNoExiste: %v", err)
 	}
 }
@@ -164,7 +165,7 @@ func TestCategoriasYPalabrasConfigurables(t *testing.T) {
 	if err := s.EliminarCategoria(tmp.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.EliminarPalabra(pt.ID); err != ErrNoExiste {
+	if err := s.EliminarPalabra(pt.ID); !errors.Is(err, ErrNoExiste) {
 		t.Fatalf("la palabra debió borrarse con su categoría: %v", err)
 	}
 	if err := s.EliminarPalabra(p.ID); err != nil {
@@ -176,15 +177,18 @@ func TestAPIConfig(t *testing.T) {
 	s := nuevaBD(t)
 	srv := httptest.NewServer(nuevoServidor(s))
 	defer srv.Close()
-	hacer := func(metodo, ruta, cuerpo string) (*http.Response, map[string]any) {
+	// respuesta guarda solo lo que las pruebas miran; el cuerpo ya se leyó y se cerró dentro de hacer.
+	type respuesta struct{ StatusCode int }
+	hacer := func(metodo, ruta, cuerpo string) (respuesta, map[string]any) {
 		req, _ := http.NewRequest(metodo, srv.URL+ruta, bytes.NewBufferString(cuerpo))
 		r, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer r.Body.Close()
 		var v map[string]any
-		json.NewDecoder(r.Body).Decode(&v)
-		return r, v
+		_ = json.NewDecoder(r.Body).Decode(&v)
+		return respuesta{StatusCode: r.StatusCode}, v
 	}
 	if r, _ := hacer("PUT", "/api/config", `{"moneda":"$","configurado":true}`); r.StatusCode != 200 {
 		t.Fatalf("config: %d", r.StatusCode)

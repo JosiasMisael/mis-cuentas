@@ -314,7 +314,7 @@ var tablasDeUsuario = []struct{ tabla, columnas string }{
 // migrarUsuarios convierte una base creada antes de existir usuario_id. SQLite no puede cambiar
 // restricciones únicas con ALTER, así que las tablas se reconstruyen dentro de una transacción y
 // todos los datos pasan al usuario principal. Si la base ya está al día, no hace nada.
-func (s *Store) migrarUsuarios() error {
+func (s *Store) migrarUsuarios() (err error) {
 	ok, err := s.tieneColumna("cuentas", "usuario_id")
 	if err != nil || ok {
 		return err
@@ -323,12 +323,17 @@ func (s *Store) migrarUsuarios() error {
 	if _, err := s.db.Exec("PRAGMA foreign_keys=OFF"); err != nil {
 		return err
 	}
-	defer s.db.Exec("PRAGMA foreign_keys=ON")
+	defer func() {
+		// Si no se pudieran reactivar, las claves foráneas quedarían apagadas sin que nadie lo note.
+		if _, errFK := s.db.Exec("PRAGMA foreign_keys=ON"); errFK != nil && err == nil {
+			err = fmt.Errorf("reactivar claves foráneas: %w", errFK)
+		}
+	}()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // tras Commit no hace nada
 	if _, err := tx.Exec("DROP INDEX IF EXISTS idx_mov_fecha"); err != nil {
 		return err
 	}
@@ -341,7 +346,8 @@ func (s *Store) migrarUsuarios() error {
 		return err
 	}
 	for _, t := range tablasDeUsuario {
-		q := fmt.Sprintf("INSERT INTO %s(usuario_id, %s) SELECT ?, %s FROM %s_v", t.tabla, t.columnas, t.columnas, t.tabla)
+		// Los nombres de tabla y columna salen de la lista constante tablasDeUsuario, nunca de datos externos.
+		q := fmt.Sprintf("INSERT INTO %s(usuario_id, %s) SELECT ?, %s FROM %s_v", t.tabla, t.columnas, t.columnas, t.tabla) //nolint:gosec
 		if _, err := tx.Exec(q, UsuarioPrincipal); err != nil {
 			return fmt.Errorf("migrar %s: %w", t.tabla, err)
 		}
@@ -356,7 +362,7 @@ func (s *Store) migrarUsuarios() error {
 		return err
 	}
 	roto := rows.Next()
-	rows.Close()
+	_ = rows.Close()
 	if roto {
 		return errors.New("migrar usuarios: quedaron referencias rotas; se deshizo el cambio")
 	}
@@ -711,12 +717,12 @@ func (s *Store) Sugerencias() (Sugerencias, error) {
 	for rows.Next() {
 		var c ComercioConocido
 		if err := rows.Scan(&c.Nombre, &c.CategoriaID, &c.Lugar); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return out, err
 		}
 		out.Comercios = append(out.Comercios, c)
 	}
-	rows.Close()
+	_ = rows.Close()
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
