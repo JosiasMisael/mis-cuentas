@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mis Cuentas</title>
+  <link rel="stylesheet" href="/estilo.css">
+</head>
+<body>
+  <header class="top">
+    <span class="marca">Mis Cuentas</span>
+    <div class="mes" role="group" aria-label="Mes">
+      <button id="ant" aria-label="Mes anterior">‹</button>
+      <strong id="mes-txt"></strong>
+      <button id="sig" aria-label="Mes siguiente">›</button>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <p class="veredicto" id="veredicto" role="status">Cargando…</p>
+      <div class="barra vacia" id="barra" aria-hidden="true" style="margin:14px 0 24px"><div class="i" id="barra-i"></div><div class="g"></div></div>
+      <div class="cifras">
+        <div class="cifra"><b id="saldo-total">0.00</b><span>saldo en cuentas</span></div>
+        <div class="cifra i"><b id="ing">0.00</b><span>ingresos del mes</span></div>
+        <div class="cifra g"><b id="gas">0.00</b><span>gastos del mes</span></div>
+        <div class="cifra"><b id="tarj-total">0.00</b><span>de eso, en tarjetas</span></div>
+      </div>
+    </section>
+
+    <div class="cols">
+      <section class="panel">
+        <h2>Nuevo movimiento</h2>
+        <div class="tipo" role="group" aria-label="Tipo de movimiento">
+          <button type="button" class="g" id="t-gasto" aria-pressed="true">Gasto</button>
+          <button type="button" class="i" id="t-ingreso" aria-pressed="false">Ingreso</button>
+        </div>
+        <form class="mov" id="f">
+          <label>Monto
+            <input class="monto" id="monto" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00" required>
+          </label>
+          <label>Descripción
+            <input id="desc" maxlength="120" placeholder="Ej. Compras del súper" required>
+          </label>
+          <div class="fila">
+            <label>Categoría <select id="cat" required></select></label>
+            <label>Cuenta <select id="cuenta" required></select></label>
+          </div>
+          <label>Fecha <input id="fecha" type="date" required></label>
+          <button class="guardar">Guardar movimiento</button>
+          <p class="msg" id="msg" role="status"></p>
+        </form>
+      </section>
+
+      <section class="panel">
+        <h2>Cuentas</h2>
+        <div class="cuentas" id="cuentas"></div>
+        <h2 style="margin-top:24px">Tarjetas <small class="sub">gastado este mes</small></h2>
+        <div class="tarjetas" id="tarjetas"></div>
+        <h2 style="margin-top:24px">Gastos por categoría</h2>
+        <div id="cats"></div>
+      </section>
+    </div>
+
+    <section class="panel">
+      <div class="cabecera">
+        <h2 id="titulo-lista">Movimientos</h2>
+        <a id="csv" href="#">Descargar CSV</a>
+      </div>
+      <ul class="lista" id="lista"></ul>
+    </section>
+  </main>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    const M = "Q"; // moneda
+    const fmt = n => M + " " + n.toLocaleString("es-GT", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const hoy = () => new Date().toLocaleDateString("sv"); // AAAA-MM-DD en hora local
+    const state = { mes: hoy().slice(0, 7), tipo: "gasto", cuenta: 0, cuentas: [], categorias: [] };
+
+    async function api(url, opts) {
+      const r = await fetch(url, opts);
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "Error inesperado");
+      return data;
+    }
+
+    function nombreMes(m) {
+      const [a, mm] = m.split("-").map(Number);
+      const t = new Date(a, mm - 1, 1).toLocaleDateString("es-GT", { month: "long", year: "numeric" });
+      return t.charAt(0).toUpperCase() + t.slice(1);
+    }
+    function moverMes(d) {
+      const [a, m] = state.mes.split("-").map(Number);
+      const f = new Date(a, m - 1 + d, 1);
+      state.mes = f.getFullYear() + "-" + String(f.getMonth() + 1).padStart(2, "0");
+      refrescar();
+    }
+
+    function pintarTipo() {
+      $("t-gasto").setAttribute("aria-pressed", state.tipo === "gasto");
+      $("t-ingreso").setAttribute("aria-pressed", state.tipo === "ingreso");
+      const sel = $("cat"); sel.innerHTML = "";
+      for (const c of state.categorias.filter(c => c.tipo === state.tipo)) {
+        const o = document.createElement("option"); o.value = c.id; o.textContent = c.nombre; sel.append(o);
+      }
+    }
+
+    const etiqueta = c => c.nombre + (c.ultimos4 ? " ·" + c.ultimos4 : "");
+
+    function pintarCuentas() {
+      const cont = $("cuentas"); cont.innerHTML = "";
+      const reales = state.cuentas.filter(c => c.tipo === "cuenta");
+      const todas = [{ id: 0, nombre: "Todas", saldo: reales.reduce((s, c) => s + c.saldo, 0) }, ...reales];
+      for (const c of todas) {
+        const b = document.createElement("button");
+        b.className = "chip"; b.setAttribute("aria-pressed", state.cuenta === c.id);
+        b.append(c.nombre); const s = document.createElement("small"); s.textContent = fmt(c.saldo); b.append(s);
+        b.onclick = () => { state.cuenta = c.id; pintarCuentas(); cargarMovimientos(); };
+        cont.append(b);
+      }
+      const n = document.createElement("button");
+      n.className = "chip nueva"; n.textContent = "+ Cuenta";
+      n.onclick = async () => {
+        const nombre = prompt("Nombre de la cuenta:"); if (!nombre) return;
+        const saldo = parseFloat(prompt("Saldo inicial (puede ser 0):", "0")) || 0;
+        try { await api("/api/cuentas", { method: "POST", body: JSON.stringify({ nombre, saldo_inicial: saldo }) }); await cargarCuentas(); }
+        catch (e) { alert(e.message); }
+      };
+      cont.append(n);
+
+      const tj = $("tarjetas"); tj.innerHTML = "";
+      const tarjetas = state.cuentas.filter(c => c.tipo === "tarjeta");
+      const max = Math.max(...tarjetas.map(t => t.gasto_mes), 1);
+      for (const t of tarjetas) {
+        const b = document.createElement("button");
+        b.className = "tarjeta"; b.setAttribute("aria-pressed", state.cuenta === t.id);
+        b.innerHTML = '<span class="t"><span></span><span></span></span><span class="b"><i></i></span>';
+        b.querySelectorAll(".t span")[0].textContent = etiqueta(t);
+        b.querySelectorAll(".t span")[1].textContent = fmt(t.gasto_mes);
+        b.querySelector("i").style.width = (t.gasto_mes / max) * 100 + "%";
+        b.title = "Ver solo los movimientos de esta tarjeta";
+        b.onclick = () => { state.cuenta = state.cuenta === t.id ? 0 : t.id; pintarCuentas(); cargarMovimientos(); };
+        tj.append(b);
+      }
+
+      const sel = $("cuenta"), actual = sel.value; sel.innerHTML = "";
+      for (const c of state.cuentas) { const o = document.createElement("option"); o.value = c.id; o.textContent = etiqueta(c); sel.append(o); }
+      if (actual) sel.value = actual;
+    }
+
+    async function cargarCuentas() { state.cuentas = await api("/api/cuentas?mes=" + state.mes); pintarCuentas(); }
+
+    async function cargarResumen() {
+      const r = await api("/api/resumen?mes=" + state.mes);
+      $("saldo-total").textContent = fmt(r.saldo_total);
+      $("ing").textContent = fmt(r.ingresos);
+      $("gas").textContent = fmt(r.gastos);
+      $("tarj-total").textContent = fmt(r.gastos_tarjetas);
+      const total = r.ingresos + r.gastos;
+      $("barra").classList.toggle("vacia", total === 0);
+      $("barra-i").style.width = (total ? (r.ingresos / total) * 100 : 50) + "%";
+      $("veredicto").textContent = total === 0 ? "Sin movimientos en " + nombreMes(state.mes).toLowerCase() + "."
+        : r.saldo_mes >= 0 ? "Este mes te sobran " + fmt(r.saldo_mes) + "."
+        : "Este mes gastaste " + fmt(-r.saldo_mes) + " más de lo que ingresó.";
+      const cont = $("cats"); cont.innerHTML = "";
+      if (!r.por_categoria.length) { cont.innerHTML = '<p class="vacio">Aún no hay gastos este mes.</p>'; }
+      const max = Math.max(...r.por_categoria.map(c => c.total), 1);
+      for (const c of r.por_categoria) {
+        const d = document.createElement("div"); d.className = "cat";
+        d.innerHTML = '<div class="t"><span></span><span></span></div><div class="b"><i></i></div>';
+        d.querySelectorAll(".t span")[0].textContent = c.categoria;
+        d.querySelectorAll(".t span")[1].textContent = fmt(c.total);
+        d.querySelector("i").style.width = (c.total / max) * 100 + "%";
+        cont.append(d);
+      }
+    }
+
+    async function cargarMovimientos() {
+      const q = "?mes=" + state.mes + (state.cuenta ? "&cuenta=" + state.cuenta : "");
+      $("csv").href = "/api/exportar.csv" + q;
+      $("titulo-lista").textContent = "Movimientos de " + nombreMes(state.mes).toLowerCase();
+      const movs = await api("/api/movimientos" + q);
+      const ul = $("lista"); ul.innerHTML = "";
+      if (!movs.length) { ul.innerHTML = '<li class="vacio" style="grid-template-columns:1fr">Nada por aquí todavía.</li>'; return; }
+      for (const m of movs) {
+        const li = document.createElement("li");
+        const p = document.createElement("span"); p.className = "punto " + m.tipo;
+        const d = document.createElement("div"); d.textContent = m.descripcion;
+        const s = document.createElement("small");
+        s.append(m.fecha + " · ");
+        const sel = document.createElement("select"); sel.className = "mini"; sel.setAttribute("aria-label", "Categoría");
+        for (const c of state.categorias.filter(c => c.tipo === m.tipo)) {
+          const o = document.createElement("option"); o.value = c.id; o.textContent = c.nombre; sel.append(o);
+        }
+        sel.value = m.categoria_id;
+        sel.onchange = async () => {
+          try { await api("/api/movimientos/" + m.id + "/categoria", { method: "PUT", body: JSON.stringify({ categoria_id: +sel.value }) }); cargarResumen(); }
+          catch (e) { alert(e.message); }
+        };
+        s.append(sel, " · " + m.cuenta);
+        if (m.origen === "apple-pay") { const bd = document.createElement("span"); bd.className = "badge"; bd.textContent = "Apple Pay"; s.append(" ", bd); }
+        d.append(s);
+        const a = document.createElement("span"); a.className = "cantidad " + m.tipo;
+        a.textContent = (m.tipo === "gasto" ? "−" : "+") + fmt(m.monto);
+        const x = document.createElement("button"); x.textContent = "×"; x.title = "Eliminar"; x.setAttribute("aria-label", "Eliminar movimiento");
+        x.onclick = async () => {
+          if (!confirm("¿Eliminar \"" + m.descripcion + "\"?")) return;
+          await api("/api/movimientos/" + m.id, { method: "DELETE" }); refrescar();
+        };
+        li.append(p, d, a, x); ul.append(li);
+      }
+    }
+
+    async function refrescar() {
+      $("mes-txt").textContent = nombreMes(state.mes);
+      try { await Promise.all([cargarCuentas(), cargarResumen(), cargarMovimientos()]); }
+      catch (e) { $("veredicto").textContent = "Sin conexión con el servidor."; }
+    }
+
+    $("ant").onclick = () => moverMes(-1);
+    $("sig").onclick = () => moverMes(1);
+    $("t-gasto").onclick = () => { state.tipo = "gasto"; pintarTipo(); };
+    $("t-ingreso").onclick = () => { state.tipo = "ingreso"; pintarTipo(); };
+
+    $("f").addEventListener("submit", async e => {
+      e.preventDefault();
+      const msg = $("msg"); msg.className = "msg"; msg.textContent = "";
+      try {
+        await api("/api/movimientos", { method: "POST", body: JSON.stringify({
+          tipo: state.tipo, monto: parseFloat($("monto").value), descripcion: $("desc").value,
+          fecha: $("fecha").value, cuenta_id: +$("cuenta").value, categoria_id: +$("cat").value }) });
+        const f = $("fecha").value; $("monto").value = ""; $("desc").value = "";
+        msg.className = "msg ok"; msg.textContent = "Guardado ✓";
+        if (f.slice(0, 7) !== state.mes) state.mes = f.slice(0, 7);
+        refrescar(); $("monto").focus();
+      } catch (err) { msg.textContent = err.message; }
+    });
+
+    // Las compras de Apple Pay llegan solas: se refresca cada 30 s y al volver a la pestaña.
+    setInterval(() => { if (!document.hidden && document.activeElement.tagName !== "SELECT") refrescar(); }, 30000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) refrescar(); });
+
+    (async () => {
+      $("fecha").value = hoy();
+      state.categorias = await api("/api/categorias").catch(() => []);
+      pintarTipo();
+      refrescar();
+    })();
+  </script>
+</body>
+</html>

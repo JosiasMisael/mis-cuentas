@@ -1,0 +1,223 @@
+package main
+
+import (
+	"crypto/subtle"
+	"embed"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed web
+var web embed.FS
+
+func mesActual() string { return time.Now().Format("2006-01") }
+
+func nuevoServidor(s *Store, token string) http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/cuentas", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Cuentas(paramMes(r))
+		responder(w, http.StatusOK, v, err)
+	})
+	mux.HandleFunc("POST /api/cuentas", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Nombre       string  `json:"nombre"`
+			SaldoInicial float64 `json:"saldo_inicial"`
+		}
+		if !leerJSON(w, r, &in) {
+			return
+		}
+		v, err := s.CrearCuenta(in.Nombre, in.SaldoInicial)
+		responder(w, http.StatusCreated, v, err)
+	})
+	mux.HandleFunc("GET /api/categorias", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Categorias()
+		responder(w, http.StatusOK, v, err)
+	})
+	mux.HandleFunc("GET /api/movimientos", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Movimientos(paramMes(r), paramCuenta(r))
+		responder(w, http.StatusOK, v, err)
+	})
+	mux.HandleFunc("POST /api/movimientos", func(w http.ResponseWriter, r *http.Request) {
+		var in NuevoMovimiento
+		if !leerJSON(w, r, &in) {
+			return
+		}
+		id, err := s.AgregarMovimiento(in)
+		responder(w, http.StatusCreated, map[string]int64{"id": id}, err)
+	})
+	mux.HandleFunc("DELETE /api/movimientos/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		err := s.EliminarMovimiento(id)
+		responder(w, http.StatusOK, map[string]bool{"ok": true}, err)
+	})
+	mux.HandleFunc("PUT /api/movimientos/{id}/categoria", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		var in struct {
+			CategoriaID int64 `json:"categoria_id"`
+		}
+		if !leerJSON(w, r, &in) {
+			return
+		}
+		err := s.CambiarCategoria(id, in.CategoriaID)
+		responder(w, http.StatusOK, map[string]bool{"ok": true}, err)
+	})
+	// Lo llama el Atajo de iPhone cada vez que pagas con Apple Pay. Requiere la cabecera X-Token.
+	mux.HandleFunc("POST /api/apple-pay", func(w http.ResponseWriter, r *http.Request) {
+		if token == "" {
+			http.Error(w, `{"error":"API_TOKEN no está configurado en el servidor"}`, http.StatusServiceUnavailable)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Token")), []byte(token)) != 1 {
+			http.Error(w, `{"error":"token inválido"}`, http.StatusUnauthorized)
+			return
+		}
+		var in struct {
+			Comercio string          `json:"comercio"`
+			Monto    json.RawMessage `json:"monto"`
+			Tarjeta  string          `json:"tarjeta"`
+			Fecha    string          `json:"fecha"`
+		}
+		if !leerJSON(w, r, &in) {
+			return
+		}
+		monto, err := parseMonto(in.Monto)
+		if err != nil {
+			responder(w, 0, nil, err)
+			return
+		}
+		v, err := s.RegistrarCompra(in.Comercio, monto, in.Tarjeta, in.Fecha)
+		responder(w, http.StatusCreated, v, err)
+	})
+	mux.HandleFunc("GET /api/resumen", func(w http.ResponseWriter, r *http.Request) {
+		v, err := s.Resumen(paramMes(r))
+		responder(w, http.StatusOK, v, err)
+	})
+	mux.HandleFunc("GET /api/exportar.csv", func(w http.ResponseWriter, r *http.Request) {
+		mes := paramMes(r)
+		movs, err := s.Movimientos(mes, paramCuenta(r))
+		if err != nil {
+			responder(w, 0, nil, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="movimientos-%s.csv"`, mes))
+		cw := csv.NewWriter(w)
+		cw.Write([]string{"fecha", "tipo", "categoria", "cuenta", "descripcion", "monto"})
+		for _, m := range movs {
+			cw.Write([]string{m.Fecha, m.Tipo, m.Categoria, m.Cuenta, m.Descripcion, strconv.FormatFloat(m.Monto, 'f', 2, 64)})
+		}
+		cw.Flush()
+	})
+
+	sub, _ := fs.Sub(web, "web")
+	mux.Handle("GET /", http.FileServer(http.FS(sub)))
+	return mux
+}
+
+func paramMes(r *http.Request) string {
+	if m := r.URL.Query().Get("mes"); m != "" {
+		return m
+	}
+	return mesActual()
+}
+
+func paramCuenta(r *http.Request) int64 {
+	id, _ := strconv.ParseInt(r.URL.Query().Get("cuenta"), 10, 64)
+	return id
+}
+
+func leerJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		responder(w, 0, nil, invalido("JSON inválido"))
+		return false
+	}
+	return true
+}
+
+// responder serializa v, o traduce el error al código HTTP que corresponde.
+func responder(w http.ResponseWriter, code int, v any, err error) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrInvalido):
+			code = http.StatusBadRequest
+		case errors.Is(err, ErrNoExiste):
+			code = http.StatusNotFound
+		default:
+			log.Println("error:", err)
+			code, err = http.StatusInternalServerError, errors.New("error interno")
+		}
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+		return
+	}
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func main() {
+	ruta := os.Getenv("DB_PATH")
+	if ruta == "" {
+		ruta = "data/cuentas.db"
+	}
+	if err := os.MkdirAll(filepath.Dir(ruta), 0o755); err != nil {
+		log.Fatal(err)
+	}
+	tarjetas, err := cargarTarjetas(os.Getenv("TARJETAS_FILE"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	s, err := Abrir(ruta, tarjetas)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer s.Cerrar()
+
+	puerto := os.Getenv("PORT")
+	if puerto == "" {
+		puerto = "8080"
+	}
+	if os.Getenv("API_TOKEN") == "" {
+		log.Println("AVISO: API_TOKEN vacío; el endpoint /api/apple-pay está desactivado")
+	}
+	log.Println("Escuchando en http://localhost:" + puerto + " (base de datos: " + ruta + ")")
+	log.Fatal(http.ListenAndServe(":"+puerto, nuevoServidor(s, os.Getenv("API_TOKEN"))))
+}
+
+// cargarTarjetas lee las tarjetas de un archivo JSON (por defecto config/tarjetas.json).
+// El archivo no se sube a git: cada persona tiene el suyo (ver config/tarjetas.example.json).
+func cargarTarjetas(ruta string) ([]TarjetaConfig, error) {
+	if ruta == "" {
+		ruta = "config/tarjetas.json"
+	}
+	b, err := os.ReadFile(ruta)
+	if errors.Is(err, os.ErrNotExist) {
+		log.Println("No hay archivo de tarjetas en " + ruta + "; se usarán solo las cuentas por defecto")
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var t []TarjetaConfig
+	if err := json.Unmarshal(b, &t); err != nil {
+		return nil, fmt.Errorf("%s: %w", ruta, err)
+	}
+	for _, x := range t {
+		if strings.TrimSpace(x.Nombre) == "" {
+			return nil, fmt.Errorf("%s: cada tarjeta necesita un nombre", ruta)
+		}
+	}
+	return t, nil
+}

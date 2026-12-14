@@ -1,0 +1,17 @@
+services:
+  cuentas:
+    build: .
+    image: cuentas:local
+    container_name: cuentas
+    ports:
+      - "8005:8080"
+    environment:
+      API_TOKEN: ${API_TOKEN:?Crea el archivo .env con API_TOKEN (ver .env.example)}
+      TARJETAS_FILE: /config/tarjetas.json
+    volumes:
+      - cuentas-datos:/data   # la base de datos SQLite persiste aquí
+      - ./config:/config:ro   # tus tarjetas (config/tarjetas.json, no se sube a git)
+    restart: unless-stopped
+
+volumes:
+  cuentas-datos:

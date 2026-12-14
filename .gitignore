@@ -1,0 +1,4 @@
+.env
+config/tarjetas.json
+data/
+*.db
