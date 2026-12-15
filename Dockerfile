@@ -1,5 +1,5 @@
 # Etapa 1: compilar y probar (la imagen no se construye si fallan las pruebas)
-FROM golang:1.26-alpine AS build
+FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY . .
 RUN go mod tidy && go vet ./... && go test ./...
