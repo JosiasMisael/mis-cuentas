@@ -8,6 +8,10 @@ services:
     environment:
       API_TOKEN: ${API_TOKEN:-}   # opcional: clave inicial del Atajo; después se gestiona en Configuración
       TARJETAS_FILE: /config/tarjetas.json
+      # Respaldos automáticos (ver docs/RESPALDOS.md). Valores por defecto: una copia al día, las últimas 14.
+      # RESPALDO_CADA: 24h        # off lo desactiva
+      # RESPALDO_CONSERVAR: 14
+      # RESPALDO_DIR: /data/respaldos
     volumes:
       - cuentas-datos:/data   # la base de datos SQLite persiste aquí
       - ./config:/config:ro   # opcional: tarjetas a importar la primera vez
