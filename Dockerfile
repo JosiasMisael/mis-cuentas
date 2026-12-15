@@ -6,7 +6,7 @@ RUN go mod tidy && go vet ./... && go test ./...
 RUN CGO_ENABLED=0 go build -o /cuentas .
 
 # Etapa 2: imagen final pequeña, sin Go
-FROM alpine:3.23
+FROM alpine:3.25
 # Parches de seguridad publicados después de la imagen base
 RUN apk upgrade --no-cache && adduser -D -u 10001 app && mkdir /data && chown app /data
 USER app
