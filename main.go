@@ -335,11 +335,21 @@ func run() error {
 	if err := s.PrepararToken(os.Getenv("API_TOKEN")); err != nil {
 		return err
 	}
+	cfgRespaldo, err := leerConfigRespaldo(ruta, os.Getenv)
+	if err != nil {
+		return err
+	}
 	srv := nuevoServidorHTTP(":"+puerto, nuevoServidor(s))
 	log.Printf("Escuchando en http://localhost%s (base de datos: %q)", srv.Addr, ruta) //nolint:gosec // valores de configuración del operador, citados con %q
 	ctx, parar := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer parar()
-	return servir(ctx, srv)
+	esperarRespaldos := iniciarRespaldos(ctx, s, cfgRespaldo)
+	errServir := servir(ctx, srv)
+	// Pase lo que pase con el servidor, se cancela y se espera a que un respaldo en curso termine
+	// antes de que el defer de arriba cierre la base.
+	parar()
+	esperarRespaldos()
+	return errServir
 }
 
 // nuevoServidorHTTP configura los tiempos máximos: sin ellos una conexión lenta o abandonada

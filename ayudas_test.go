@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -48,3 +49,5 @@ func llamar(t *testing.T, metodo, url, cuerpo string, cabeceras map[string]strin
 
 // sqlOpenParaPrueba abre una base SQLite cualquiera (sin el esquema de la app).
 func sqlOpenParaPrueba(ruta string) (*sql.DB, error) { return sql.Open("sqlite", "file:"+ruta) }
+
+func writeFile(ruta string) error { return os.WriteFile(ruta, []byte("x"), 0o600) }
