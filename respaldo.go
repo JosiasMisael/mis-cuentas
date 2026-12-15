@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -54,4 +57,63 @@ func (s *Store) Respaldar(dir string, ahora time.Time) (string, error) {
 		return "", err
 	}
 	return destino, nil
+}
+
+// momentoDeRespaldo devuelve la fecha que lleva en el nombre un respaldo; ok es false si el nombre
+// no es exactamente el de un respaldo (así la poda nunca toca archivos ajenos).
+func momentoDeRespaldo(nombre string) (time.Time, bool) {
+	if !strings.HasPrefix(nombre, prefijoRespaldo) || !strings.HasSuffix(nombre, sufijoRespaldo) {
+		return time.Time{}, false
+	}
+	marca := strings.TrimSuffix(strings.TrimPrefix(nombre, prefijoRespaldo), sufijoRespaldo)
+	t, err := time.Parse(formatoRespaldo, marca)
+	if err != nil || nombreRespaldo(t) != nombre {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// listarRespaldos devuelve los nombres de los respaldos de dir, del más antiguo al más reciente.
+// Una carpeta que no existe equivale a no tener respaldos.
+func listarRespaldos(dir string) ([]string, error) {
+	entradas, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var nombres []string
+	for _, e := range entradas {
+		if e.Type().IsRegular() {
+			if _, ok := momentoDeRespaldo(e.Name()); ok {
+				nombres = append(nombres, e.Name())
+			}
+		}
+	}
+	sort.Strings(nombres) // el orden alfabético es el cronológico
+	return nombres, nil
+}
+
+// PodarRespaldos borra los respaldos más antiguos de dir y deja los "conservar" más recientes.
+// Solo toca archivos con nombre de respaldo. Pedir conservar menos de 1 es un error: una poda mal
+// configurada no debe poder borrar todos los respaldos.
+func PodarRespaldos(dir string, conservar int) (borrados []string, err error) {
+	if conservar < 1 {
+		return nil, fmt.Errorf("hay que conservar al menos 1 respaldo (se pidió %d)", conservar)
+	}
+	nombres, err := listarRespaldos(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(nombres) <= conservar {
+		return nil, nil
+	}
+	for _, n := range nombres[:len(nombres)-conservar] {
+		if err := os.Remove(filepath.Join(dir, n)); err != nil {
+			return borrados, err
+		}
+		borrados = append(borrados, n)
+	}
+	return borrados, nil
 }
