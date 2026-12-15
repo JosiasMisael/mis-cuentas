@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -44,3 +45,6 @@ func llamar(t *testing.T, metodo, url, cuerpo string, cabeceras map[string]strin
 	}
 	return respuestaHTTP{StatusCode: r.StatusCode, Header: r.Header, Cuerpo: b}
 }
+
+// sqlOpenParaPrueba abre una base SQLite cualquiera (sin el esquema de la app).
+func sqlOpenParaPrueba(ruta string) (*sql.DB, error) { return sql.Open("sqlite", "file:"+ruta) }
