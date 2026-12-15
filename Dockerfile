@@ -15,5 +15,5 @@ ENV PORT=8080 DB_PATH=/data/cuentas.db
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=15s --timeout=3s --retries=3 \
-  CMD wget -qO- http://localhost:8080/api/categorias >/dev/null || exit 1
+  CMD wget -qO- http://localhost:8080/healthz >/dev/null || exit 1
 ENTRYPOINT ["/cuentas"]

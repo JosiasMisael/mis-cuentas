@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -244,6 +245,9 @@ func (s *Store) asegurarTarjetas(tarjetas []TarjetaConfig) error {
 }
 
 func (s *Store) Cerrar() error { return s.db.Close() }
+
+// Ping comprueba que la base de datos responde antes de que venza ctx.
+func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 // enTx ejecuta f dentro de una transacción: si f devuelve error se deshace todo, y si no, se confirma.
 // Con una sola conexión, dentro de f hay que usar solo tx (no s.db), o la consulta se queda esperando.

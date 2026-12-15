@@ -218,6 +218,7 @@ func nuevoServidor(s *Store) http.Handler {
 	})
 
 	sub, _ := fs.Sub(web, "web")
+	mux.HandleFunc("GET /healthz", manejadorSalud(s))
 	mux.Handle("GET /", http.FileServer(http.FS(sub)))
 	return soloMismoOrigen(mux)
 }
@@ -351,6 +352,24 @@ func nuevoServidorHTTP(addr string, h http.Handler) *http.Server {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
+	}
+}
+
+// tiempoSalud es lo máximo que se espera a que la base conteste antes de declararla caída.
+const tiempoSalud = 2 * time.Second
+
+// manejadorSalud responde 200 si la base de datos contesta a tiempo y 503 si no. Es lo que consulta
+// el HEALTHCHECK de Docker. No toca tablas ni devuelve datos: solo dice si la app puede trabajar.
+func manejadorSalud(s *Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancelar := context.WithTimeout(r.Context(), tiempoSalud)
+		defer cancelar()
+		if err := s.Ping(ctx); err != nil {
+			log.Printf("salud: la base no responde: %v", err)
+			responder(w, http.StatusServiceUnavailable, map[string]string{"estado": "sin base de datos"}, nil)
+			return
+		}
+		responder(w, http.StatusOK, map[string]string{"estado": "ok"}, nil)
 	}
 }
 

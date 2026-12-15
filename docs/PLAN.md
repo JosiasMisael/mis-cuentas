@@ -27,7 +27,9 @@ Mejoras de arquitectura (sin cambio visible), hechas el 14 de diciembre de 2026:
 - [x] Migraciones versionadas con `PRAGMA user_version`.
 - [x] Cadena de reconocimiento: cada regla de categorización es un paso independiente y ordenado.
 - [x] Repositorios por tabla con el filtro por usuario centralizado; una prueba impide SQL fuera de ellos.
-- [ ] `/healthz`, respaldos de la base, dividir `nuevoServidor`.
+- [x] `/healthz`: responde 200 si la base contesta en 2 segundos y 503 si no; el `HEALTHCHECK` de Docker lo usa.
+- [ ] Respaldos de la base de datos (con prueba de restauración).
+- [ ] Dividir `nuevoServidor` en grupos de rutas.
 
 En paralelo: actividad de UNIR (fork de `cicd-pr-unir`, rama `ejercicio`, workflow de CI, pull request, capturas e informe).
 
